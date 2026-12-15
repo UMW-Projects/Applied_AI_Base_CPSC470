@@ -1,28 +1,27 @@
-# Cybersecurity RAG Assistant
+# Telecommunications Sector Cybersecurity RAG Assistant
 
-This project is a local question-answering application for critical
-infrastructure sector cybersecurity research. It helps users ask
-plain-English questions and receive answers grounded in a document
-collection.
+This project provides a baseline retrieval-augmented generation (RAG) application for CPSC 470 – Specializing Foundation Models for Organizational Use.
+
+Students will investigate methods for specializing foundation AI models for a specific use case: federal regulatory policy addressing cybersecurity in the telecommunications sector.
+
+The application helps users ask plain-English questions and receive answers grounded in a collection of authoritative documents.
 
 The application is built with Python, Streamlit, OpenAI, and Pinecone:
 
--   Python runs the application.
--   Streamlit provides the browser-based chat screen.
--   OpenAI turns questions and documents into searchable meaning and
-    writes the final answer.
--   Pinecone stores searchable document chunks.
+- Python runs the application.
+- Streamlit provides the browser-based user interface.
+- OpenAI generates embeddings and writes the final answer.
+- Pinecone stores and retrieves searchable document embeddings.
 
-## Who This Is For
+## Who This is For
 
 This project is for:
 
--   Critical sector cybersecurity analysts.
--   Policy researchers.
+-   Telecommunications sector cybersecurity analysts.
+-   Telecommunications sector policy researchers.
 -   Developers maintaining a retrieval-augmented generation system.
 
-It is not a general chatbot. It is designed for grounded analysis over
-critical infrastructure cybersecurity documents.
+It is not a general chatbot. It is designed for grounded analysis of telecommunications sector cybersecurity documents from authoritative sources.
 
 ## What It Can Do
 
@@ -36,42 +35,107 @@ critical infrastructure cybersecurity documents.
 -   Decline to answer when sufficient supporting evidence is
     unavailable.
 
-## Screenshots
+# Student Setup and Quick Start
 
-![Streamlit chat screen](image/chat.png)
+These instructions describe how to obtain, configure, and run
+the baseline application for CPSC 470.
 
-![Answer with sources expanded](image/answer.png)
+## A. Development Environment Prerequisites
 
-# Quick Start
+Before proceeding, students should have completed the
+Development Environment Initialization Assignment.
 
-These instructions assume you have already cloned the repository and are
-working in:
+The supported development environments for this course are:
 
-``` text
-~/github/Applied_AI_Base
+- Windows: Windows Subsystem for Linux (WSL) running Ubuntu.
+- macOS: macOS Terminal.
+
+Windows users should execute all commands in the WSL Ubuntu
+terminal, not in Windows PowerShell or Command Prompt.
+
+Students should have:
+
+- Access to their supported terminal environment.
+- Git installed and available in that environment.
+- Python 3.10 or newer.
+- A GitHub account with access to the course repository.
+- SSH authentication configured and verified for GitHub.
+- Their assigned team number (1 through 5).
+
+Visual Studio Code is recommended but not required.
+Windows users may use Visual Studio Code with the WSL
+extension.
+
+## B. Clone the Repository and Select Your Team Branch
+
+### 1. Clone the repository
+
+From your WSL Ubuntu or macOS terminal, run:
+
+```bash
+mkdir -p ~/github
+cd ~/github
+git clone git@github.com:UMW-Projects/Applied_AI_Base_CPSC470.git
+cd Applied_AI_Base_CPSC470
 ```
 
-The goal of the Quick Start is to verify that the baseline pipeline runs
-successfully. You do **not** need to build or modify the source corpus
-to complete this initial verification.
+### 2. Select your assigned team branch
 
-## 1. Check Python
+The repository contains five student team branches:
+`team-1` through `team-5`.
+
+For example, if you are assigned to Team 3, run:
+
+```bash
+git switch team-3
+```
+
+Substitute your assigned team number for the number
+in the example above.
+
+### 3. Verify your branch
+
+```bash
+git branch --show-current
+```
+
+The output should identify your assigned team branch.
+
+**Branch roles:** `main` is the common baseline;
+`instructor` is the instructor's working branch;
+`team-1` through `team-5` are the student working branches.
+
+Branch names do not enforce access permissions. Students
+must make sure they are in the correct branch before
+committing or pushing changes.
+
+## C. Configure and Verify the Application
+
+Complete the following steps from the repository's root
+directory:
+
+```bash
+cd ~/github/Applied_AI_Base_CPSC470
+```
+
+The goal is to verify that the baseline pipeline runs
+successfully. You do **not** need to build or modify the
+source corpus or re-index Pinecone to complete this
+initial verification.
+
+### 1. Check Python
 
 The project requires Python 3.10 or newer.
 
-On Ubuntu in Windows Subsystem for Linux (WSL), check your version with:
+In WSL Ubuntu or macOS Terminal, check your version with:
 
-``` bash
+```bash
 python3 --version
 ```
 
-Expected output:
+Expected output: Python 3.10 or newer.
 
-``` text
-Python 3.x.x
-```
-
-### WSL prerequisite: Python virtual environments
+#### WSL prerequisite: Python virtual environments
 
 Some Ubuntu/WSL installations include Python but do not include the
 package required to create Python virtual environments.
