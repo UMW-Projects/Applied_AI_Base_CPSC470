@@ -201,258 +201,274 @@ Expected output: installation messages indicating that
 the required libraries have been successfully installed
 or are already present.
 
-## 5. Create Your `.env` File
+### 5. Create Your `.env` File
 
-Create a file named `.env` in the project root:
+The application requires configuration information and credentials to
+access OpenAI and Pinecone.
 
-``` text
+Each team has its own OpenAI project, Pinecone project, and Pinecone
+index. This allows teams to conduct experiments independently without
+affecting the research environments of other teams.
+
+From the project root, create your `.env` file:
+
+```bash
+touch .env
+chmod 600 .env
+nano .env
+```
+
+Enter the following configuration information:
+
+```text
 OPENAI_API_KEY=your_openai_api_key_here
 PINECONE_API_KEY=your_pinecone_api_key_here
-PINECONE_INDEX=applied-ai-base
+PINECONE_INDEX=cpsc-470-team-N
 PINECONE_CLOUD=aws
 PINECONE_REGION=us-east-1
 OPENAI_EMBED_MODEL=text-embedding-3-small
 OPENAI_MODEL=gpt-4.1-mini
 ```
 
-Your instructor will provide the course OpenAI and Pinecone credentials.
+Replace `N` with your assigned team number (1–5).
 
-Do **not** share your `.env` file or commit it to GitHub. It contains
-secret keys.
+Your instructor will provide the OpenAI and Pinecone API keys assigned
+to your team. Replace the API key placeholders with those credentials.
 
-The Pinecone environment is shared by the class. Coordinate with other
-students before resetting or rebuilding the shared Pinecone index.
+Save the file by pressing Ctrl+O, followed by Enter. Exit Nano by
+pressing Ctrl+X.
 
-> **Note:** The baseline model configuration may be revised by the class
-> as part of CPSC 491. Do not independently change the foundation model
-> unless the class has agreed to do so.
+Verify that Git ignores your `.env` file:
 
-## 6. Start the Browser App
-
-With `(venv)` visible in your terminal prompt:
-
-``` bash
-streamlit run streamlit_app.py
+```bash
+git check-ignore .env
 ```
-Note: On Windows the above command will not run if pip installed at the user level. This can be resolved by running :
 
-``` bash
+The expected output is:
+
+```text
+.env
+```
+
+**Do not share your `.env` file or commit it to GitHub. It contains
+secret credentials.**
+
+Coordinate with your teammate before resetting or rebuilding your
+team's Pinecone index.
+
+Do not change the baseline model configuration unless directed to do
+so as part of a course experiment.
+
+### 6. Start the Browser App
+
+With `(venv)` visible in your terminal prompt, run:
+
+```bash
 python -m streamlit run streamlit_app.py
 ```
+
 The first time Streamlit runs, it may ask whether you want to provide an
 email address. You may leave the field blank and press Enter.
 
 Expected output includes:
 
-``` text
+```text
 Local URL: http://localhost:8501
 ```
 
-Open that address in your Windows browser.
+If the application does not open automatically, open your browser
+and navigate to:
+
+http://localhost:8501
 
 Under WSL, you may see:
 
-``` text
+```text
 gio: http://localhost:8501: Operation not supported
 ```
 
 This does **not** mean the application failed. WSL simply could not open
-the browser automatically. Open `http://localhost:8501` manually.
+the browser automatically.
 
-## 7. Verify the Baseline Pipeline
+Keep the terminal running while using the application.
 
-When the Streamlit landing page appears, submit a question.
+To stop the application, return to the terminal and press Ctrl+C.
 
-If the shared Pinecone index does not contain relevant source material,
-the application may report that it cannot find enough local evidence to
-answer confidently and may return no sources.
+### 7. Verify the Baseline Pipeline
 
-That is **correct behavior**. The RAG pipeline is designed not to invent
-an answer when adequate supporting evidence is unavailable.
+When the Streamlit landing page appears, submit the following question:
+
+What are the principal cybersecurity risks facing the
+telecommunications sector?
+
+Your team's Pinecone index may not yet contain source material.
+If sufficient supporting evidence is unavailable, the application
+should decline to answer and may return no sources.
+
+That is **correct behavior**. The RAG pipeline is designed to avoid
+generating unsupported answers.
 
 For the initial setup, success means:
 
--   the repository is available locally;
--   the Python virtual environment starts;
--   the project libraries install;
--   Streamlit launches;
--   the browser interface appears;
--   the application accepts a question; and
--   the pipeline responds appropriately, including declining to answer
-    when evidence is unavailable.
+- The repository is available locally.
+- The correct team branch is selected.
+- The Python virtual environment is activated.
+- The project libraries are installed.
+- The `.env` file contains the team's configuration and credentials.
+- Streamlit launches.
+- The browser interface appears.
+- The application accepts a question and processes it without errors.
 
-At this point, the baseline application is running successfully. Further
-corpus construction, indexing, evaluation, and pipeline modification
-will be performed as part of the course research work.
+At this point, the initial application setup is complete.
+
+Corpus construction, document indexing, retrieval verification,
+evaluation, and pipeline modification will be performed as part
+of the course research work.
 
 # Requirements
 
-  -----------------------------------------------------------------------
-  Requirement             Needed?                 Notes
-  ----------------------- ----------------------- -----------------------
-  Python 3.10 or newer    Yes                     Python runs the app and
-                                                  scripts.
-
-  Python `venv` support   Yes                     Required to create the
-                                                  local virtual
-                                                  environment.
-
-  OpenAI API key          Yes                     Used for embeddings and
-                                                  final answers.
-
-  Pinecone API access     Yes for full retrieval  The class uses a shared
-                                                  Pinecone environment.
-
-  SerpAPI key             Optional                Used for live web
-                                                  discovery and refresh.
-
-  Internet access         Yes                     Needed to install
-                                                  packages and call
-                                                  external services.
-
-  Docker                  No                      This repo does not
-                                                  include Docker files.
-
-  Traditional database    No                      The current RAG flow
-                                                  uses JSONL files and
-                                                  Pinecone.
-  -----------------------------------------------------------------------
+| Requirement | Needed? | Notes |
+|---|---|---|
+| Python 3.10 or newer | Yes | Runs the application and scripts. |
+| Python `venv` support | Yes | Creates the local virtual environment. |
+| OpenAI API key | Yes | Used for embeddings and answer generation. Provided by the instructor. |
+| Pinecone API key | Yes | Provides access to the team's Pinecone project and index. Provided by the instructor. |
+| SerpAPI key | Optional | Used for live web discovery and refresh. |
+| Internet access | Yes | Required to install libraries and access external services. |
+| Docker | No | The application does not require Docker. |
+| Traditional database | No | The pipeline uses local JSONL files and Pinecone. |
 
 # Environment Variables
 
-  ------------------------------------------------------------------------------------------------------------------------------------------------------
-  Name                       Required?      Default                                                         Description    Example
-  -------------------------- -------------- --------------------------------------------------------------- -------------- -----------------------------
-  `OPENAI_API_KEY`           Yes            None                                                            Secret key for `sk-...`
-                                                                                                            OpenAI.        
+The following environment variables configure the application.
+Section C.5 identifies the variables students must configure
+during initial application setup.
 
-  `PINECONE_API_KEY`         Yes for        None                                                            Secret key for `pcsk_...`
-                             Pinecone                                                                       Pinecone.      
-                             search                                                                                        
+| Variable | Purpose | Baseline Configuration |
+|---|---|---|
+| `OPENAI_API_KEY` | OpenAI authentication | Provided by instructor |
+| `PINECONE_API_KEY` | Pinecone authentication | Provided by instructor |
+| `PINECONE_INDEX` | Team's Pinecone index | `cpsc-470-team-N` |
+| `PINECONE_CLOUD` | Pinecone cloud provider | `aws` |
+| `PINECONE_REGION` | Pinecone cloud region | `us-east-1` |
+| `OPENAI_EMBED_MODEL` | Embedding model | `text-embedding-3-small` |
+| `OPENAI_MODEL` | Answer generation model | `gpt-4.1-mini` |
 
-  `PINECONE_INDEX`           Yes for        `reviews-index` in indexing script                              Shared         `applied-ai-base`
-                             Pinecone                                                                       Pinecone index 
-                             search                                                                         name.          
+The application also supports the following optional environment
+variables. These are not required for initial application setup.
 
-  `PINECONE_CLOUD`           Needed when    `aws`                                                           Pinecone cloud `aws`
-                             creating an                                                                    provider.      
-                             index                                                                                         
+| Variable | Purpose | Current Default |
+|---|---|---|
+| `PINECONE_NAMESPACE` | Pinecone namespace | Empty string |
+| `SERPAPI_API_KEY` | SerpAPI authentication | None |
+| `SERPAPI_KEY` | Alternate SerpAPI key variable | None |
+| `ENABLE_SERPAPI_SEARCH` | Enables automatic live web search | `true` |
+| `SERPAPI_MAX_RESULTS` | Number of live search results | `3` |
+| `SERPAPI_QUERY_TEMPLATE` | Live-search query pattern | `{query} critical infrastructure cybersecurity energy sector` |
+| `PINECONE_ID_STRATEGY` | Strategy for live web chunk identifiers | `url` |
 
-  `PINECONE_REGION`          Needed when    `us-east-1`                                                     Pinecone       `us-east-1`
-                             creating an                                                                    region.        
-                             index                                                                                         
-
-  `PINECONE_NAMESPACE`       No             Empty string                                                    Optional       `research-test`
-                                                                                                            Pinecone       
-                                                                                                            namespace.     
-
-  `OPENAI_EMBED_MODEL`       No             `text-embedding-3-small`                                        OpenAI         `text-embedding-3-small`
-                                                                                                            embedding      
-                                                                                                            model.         
-
-  `OPENAI_MODEL`             No             `gpt-4.1-mini`                                                  OpenAI answer  `gpt-4.1-mini`
-                                                                                                            model in the   
-                                                                                                            current        
-                                                                                                            baseline.      
-
-  `SERPAPI_API_KEY`          Optional       None                                                            Secret key for `abc123`
-                                                                                                            SerpAPI.       
-
-  `SERPAPI_KEY`              Optional       None                                                            Alternate      `abc123`
-                                                                                                            SerpAPI        
-                                                                                                            variable name. 
-
-  `ENABLE_SERPAPI_SEARCH`    Optional       `true`                                                          Enables        `false`
-                                                                                                            automatic live 
-                                                                                                            search.        
-
-  `SERPAPI_MAX_RESULTS`      Optional       `3`                                                             Number of live `3`
-                                                                                                            search         
-                                                                                                            results.       
-
-  `SERPAPI_QUERY_TEMPLATE`   Optional       `{query} critical infrastructure cybersecurity energy sector`   Live-search    `{query} NERC CIP advisory`
-                                                                                                            query pattern. 
-
-  `PINECONE_ID_STRATEGY`     Optional       `url`                                                           Strategy for   `url`
-                                                                                                            live web chunk 
-                                                                                                            IDs.           
-  ------------------------------------------------------------------------------------------------------------------------------------------------------
+The baseline configuration should remain unchanged unless
+modifications are undertaken as part of a course experiment.
 
 # Running the Project
 
-## Development
+Run the following commands from the project root with the
+Python virtual environment activated.
 
-``` bash
-streamlit run streamlit_app.py
+## Browser Application
+
+```bash
+python -m streamlit run streamlit_app.py
 ```
 
 ## Command-Line Query
 
-``` bash
-python -m scripts.04_query_bot --q "What are NERC CIP access control requirements?"
+The application can also be accessed directly from the terminal
+without launching the browser interface.
+
+```bash
+python -m scripts.04_query_bot --q "What are the principal cybersecurity risks facing the telecommunications sector?"
 ```
 
-With debug information:
+To include debugging information:
 
-``` bash
-python -m scripts.04_query_bot --q "How should incident response be handled in OT systems?" --debug
+```bash
+python -m scripts.04_query_bot --q "What federal cybersecurity requirements apply to telecommunications providers?" --debug
 ```
 
 ## Testing and Evaluation
 
-``` bash
+```bash
 python -m scripts.05_eval_grounding
 ```
 
 This runs sample questions and writes results to
 `data/eval_results.jsonl`.
 
+Evaluation will be performed as part of the course research work.
+
 # Corpus and Pinecone Maintenance
 
-These tasks are **not required merely to verify that the baseline
-application runs**. Use them when the class deliberately creates,
-changes, or re-indexes the research corpus.
+These tasks are **not required for initial application setup**.
+They will be performed as part of the course research work.
+
+Run the following commands from the project root with the
+Python virtual environment activated.
 
 ## Build the Local Corpus
 
 Populate `data/pdf/` with approved source documents, then run:
 
-``` bash
+```bash
 python -m scripts.02_prepare_energy_json
 ```
 
-This reads PDFs and writes `data/critical_infra_corpus.jsonl`.
+This script extracts text from the PDF documents, prepares text
+chunks, and writes them to `data/critical_infra_corpus.jsonl`.
 
-The repository may intentionally contain no source PDFs at the beginning
-of a research cycle. Source selection and corpus construction may be
-part of the course research work.
+The repository may intentionally contain no source PDFs at the
+beginning of a research cycle. Source selection and corpus
+construction are part of the course research work.
 
 ## Upload the Corpus to Pinecone
 
-``` bash
+The following command uploads the local corpus to the team's
+Pinecone index:
+
+```bash
 python -m scripts.03_index_pinecone --chunks data/critical_infra_corpus.jsonl --reset
 ```
 
-**Warning:** `--reset` deletes the existing contents of the selected
-Pinecone index before uploading the current corpus. Because the class
-uses a shared Pinecone environment, coordinate with the other students
-before running this command.
+**Warning:** The `--reset` option deletes existing content from
+the selected Pinecone index before uploading the current corpus.
+
+Before running this command:
+
+- Verify that `PINECONE_INDEX` in your `.env` file identifies
+  your assigned team's index.
+- Coordinate with your teammate.
+- Ensure that resetting the index is consistent with your
+  team's research objectives.
 
 ## Add Web Sources to Pinecone
 
-``` bash
+To ingest a web source, run:
+
+```bash
 python -m scripts.06_ingest_web_sources --url https://example.gov/example-page
 ```
 
-Preview without writing:
+Replace the example URL with the URL of an approved source.
 
-``` bash
-python -m scripts.06_ingest_web_sources --dry-run
+To preview the ingestion without writing to Pinecone, use:
+
+```bash
+python -m scripts.06_ingest_web_sources --url https://example.gov/example-page --dry-run
 ```
 
 # Repository Structure
 
-``` text
+```text
 .
 ├── app/
 ├── data/
@@ -465,110 +481,114 @@ python -m scripts.06_ingest_web_sources --dry-run
 └── README.md
 ```
 
-  ------------------------------------------------------------------------
-  Path                                 Purpose
-  ------------------------------------ -----------------------------------
-  `app/`                               Core application code for retrieval
-                                       and answer generation.
-
-  `app/rag.py`                         Main retrieval-augmented generation
-                                       pipeline.
-
-  `app/control_families.py`            Control-family keyword detection.
-
-  `control_families.py`                Duplicate top-level control-family
-                                       helper used by scripts.
-
-  `data/`                              Local corpus and source files.
-
-  `data/pdf/`                          PDF documents used to build the
-                                       corpus when present.
-
-  `data/critical_infra_corpus.jsonl`   Extracted text chunks used for
-                                       retrieval when generated.
-
-  `scripts/`                           Command-line maintenance and
-                                       workflow scripts.
-
-  `streamlit_app.py`                   Browser-based user interface.
-
-  `config.py`                          Environment loading helpers.
-
-  `requirements.txt`                   Python libraries needed by the
-                                       project.
-
-  `docs/`                              Full end-user and maintainer
-                                       documentation.
-  ------------------------------------------------------------------------
+| Path | Purpose |
+|---|---|
+| `app/` | Core application code for retrieval and answer generation. |
+| `app/rag.py` | Main retrieval-augmented generation pipeline. |
+| `app/control_families.py` | Control-family keyword detection. |
+| `control_families.py` | Duplicate top-level control-family helper used by scripts. |
+| `data/` | Local corpus and source files. |
+| `data/pdf/` | PDF source documents used to build the corpus. |
+| `data/critical_infra_corpus.jsonl` | Extracted text chunks used for retrieval. |
+| `scripts/` | Command-line maintenance and workflow scripts. |
+| `streamlit_app.py` | Browser-based user interface. |
+| `config.py` | Environment loading helpers. |
+| `requirements.txt` | Python libraries required by the application. |
+| `docs/` | End-user and maintainer documentation. |
+| `README.md` | Project overview and operating instructions. |
 
 # Common Tasks
 
+Run the following commands from the project root with the
+Python virtual environment activated.
+
 ## Restart the App
 
-Stop Streamlit with `Control+C`, then run:
+Stop Streamlit by pressing Ctrl+C in the terminal, then run:
 
-``` bash
-streamlit run streamlit_app.py
+```bash
+python -m streamlit run streamlit_app.py
 ```
 
 ## Rebuild the Corpus
 
-``` bash
+```bash
 python -m scripts.02_prepare_energy_json
 ```
 
 ## Re-upload the Corpus to Pinecone
 
-``` bash
+```bash
 python -m scripts.03_index_pinecone --chunks data/critical_infra_corpus.jsonl --reset
 ```
 
-Coordinate with the class before using `--reset`.
+Before using `--reset`, verify that you are targeting your
+team's Pinecone index and coordinate with your teammate.
+
+See the Corpus and Pinecone Maintenance section for additional
+instructions and precautions.
 
 # Troubleshooting
 
 ## `python: command not found` before the virtual environment is active
 
-On Ubuntu/WSL, use:
+In WSL Ubuntu or macOS Terminal, use:
 
-``` bash
+```bash
 python3 --version
+```
+
+If you have not yet created your virtual environment, run:
+
+```bash
 python3 -m venv venv
 ```
 
-After the virtual environment is activated, `python` should be
-available.
+Activate the virtual environment:
+
+```bash
+source venv/bin/activate
+```
+
+The `python` command should now be available.
 
 ## Virtual environment fails because `ensurepip` is unavailable
 
-Install the `venv` package matching your Python version. For Python
-3.12:
+In WSL Ubuntu, install the `venv` package matching your
+Python version. For example, with Python 3.12:
 
-``` bash
+```bash
 sudo apt install python3.12-venv
 ```
 
-Then recreate the virtual environment.
+Then recreate the virtual environment as described in Section C.2.
 
 ## `Missing env var: OPENAI_API_KEY`
 
-Add `OPENAI_API_KEY` to `.env`.
+Verify that your `.env` file is in the project root and
+contains the OpenAI API key provided by your instructor.
 
 ## `Missing OPENAI_API_KEY or PINECONE_API_KEY`
 
-Add both values to `.env`.
+Verify that your `.env` file contains both API keys
+provided by your instructor.
+
+Do not share your API keys when requesting assistance.
 
 ## `No module named app`
 
+Verify that you are in the project root and that your
+virtual environment is activated.
+
 Use module execution:
 
-``` bash
+```bash
 python -m scripts.04_query_bot --q "test question"
 ```
 
 Avoid:
 
-``` bash
+```bash
 python scripts/04_query_bot.py
 ```
 
@@ -576,53 +596,79 @@ python scripts/04_query_bot.py
 
 If WSL reports:
 
-``` text
+```text
 gio: http://localhost:8501: Operation not supported
 ```
 
-open `http://localhost:8501` manually in Windows.
+This does not mean the application failed.
+
+Open your browser manually and navigate to:
+
+http://localhost:8501
 
 ## The bot says it cannot find enough evidence
 
-This may be the correct result. Possible causes include an empty shared
-Pinecone index, a corpus that does not address the question, or an
-incorrect `PINECONE_INDEX` value.
+This may be the correct result. Possible causes include:
 
-The application is designed to avoid unsupported answers when sufficient
-evidence is unavailable.
+- Your team's Pinecone index is empty.
+- The corpus does not contain evidence relevant to the question.
+- The `PINECONE_INDEX` value in your `.env` file is incorrect.
+
+The application is designed to avoid unsupported answers when
+sufficient evidence is unavailable.
+
+An empty Pinecone index is acceptable during initial
+application setup.
 
 # FAQ
 
 ## What is RAG?
 
-RAG means retrieval-augmented generation. The application first searches
-available evidence, then asks an AI model to answer using that evidence.
+RAG stands for retrieval-augmented generation. The application
+retrieves relevant evidence and provides that evidence to a
+foundation model to support answer generation.
 
 ## Where is my data stored?
 
-Source documents used for a research corpus are placed in `data/pdf/`.
-Extracted text is written to `data/critical_infra_corpus.jsonl`. Search
-vectors are stored in Pinecone.
+Source documents used for the research corpus are placed in
+`data/pdf/`.
+
+Extracted text chunks are written to
+`data/critical_infra_corpus.jsonl`.
+
+Document embeddings and associated metadata are stored in
+the team's Pinecone index.
 
 ## Does this app have user accounts?
 
-No.
+No. Each student runs the application in their local
+development environment.
 
 ## Does this app have an API?
 
-No HTTP API endpoints were found. The app is used through Streamlit or
+The application does not expose its own HTTP API. It is
+accessed through the Streamlit browser interface or
 command-line scripts.
 
 ## Is there a database?
 
-There is no traditional database in the current RAG flow. The project
-uses local files and Pinecone.
+The application does not require a traditional relational
+database. It uses local files and Pinecone, a vector database.
 
 ## Can I use it without Pinecone?
 
-Partly. The code can fall back to local keyword retrieval if Pinecone
-access fails, but Pinecone is required for the intended vector-search
-workflow.
+Partly. The application supports local keyword retrieval
+as a fallback, but Pinecone is required for the intended
+vector-search workflow and the baseline course configuration.
+
+## Why does each team have its own research environment?
+
+Each team has its own GitHub branch, OpenAI project,
+Pinecone project, and Pinecone index.
+
+This allows teams to modify the application, experiment with
+different configurations, and evaluate their results
+independently without interfering with other teams.
 
 # More Documentation
 
