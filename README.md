@@ -152,57 +152,54 @@ sudo apt install python3.12-venv
 for your Linux user account inside WSL and may be different from your
 Windows or UMW password.
 
-## 2. Create a Virtual Environment
+### 2. Create a Virtual Environment
 
-On WSL/Linux:
+In WSL Ubuntu or macOS Terminal, run:
 
-``` bash
+```bash
 python3 -m venv venv
 ```
 
 Expected output: usually no text appears. That is normal.
 
-If a failed attempt left an incomplete `venv/` directory:
+If a failed attempt left an incomplete `venv/` directory,
+remove it and recreate the virtual environment:
 
-``` bash
+```bash
 rm -rf venv
 python3 -m venv venv
 ```
 
-## 3. Turn On the Virtual Environment
-MacOS/Linux/WSL
-``` bash
+### 3. Activate the Virtual Environment
+
+In WSL Ubuntu or macOS Terminal, run:
+
+```bash
 source venv/bin/activate
 ```
-Windows
-``` bash
-venv\Scripts\Activate.ps1
-```
-If Windows PowerShell blocks the script, this  resolves it:
-``` bash
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-```
+
 Your terminal prompt should now begin with `(venv)`.
 
-Verify Python inside the environment:
+Verify Python inside the virtual environment:
 
-``` bash
+```bash
 python --version
 ```
 
-## 4. Install the Project Libraries
+### 4. Install the Project Libraries
 
-``` bash
-pip install -r requirements.txt
-```
+With the virtual environment activated, run:
 
-Expected output: many lines ending with a success message.
-
-If `pip` is not available inside the activated virtual environment:
-
-``` bash
+```bash
 python -m pip install -r requirements.txt
 ```
+
+This command installs the Python libraries required by
+the application, as specified in `requirements.txt`.
+
+Expected output: installation messages indicating that
+the required libraries have been successfully installed
+or are already present.
 
 ## 5. Create Your `.env` File
 
