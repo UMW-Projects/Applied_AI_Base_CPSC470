@@ -1,5 +1,5 @@
 # streamlit_app.py
-# Energy Sector Cybersecurity Risk Mitigation Bot (RAG UI)
+# Telecommunications Sector Cybersecurity RAG Assistant (UI)
 
 import json
 import time
@@ -8,7 +8,7 @@ import streamlit as st  # type: ignore[import]
 from app.rag import generate_grounded_response
 
 st.set_page_config(
-    page_title="Energy Cybersecurity RAG",
+    page_title="Telecommunications Cybersecurity RAG",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -76,9 +76,9 @@ st.markdown(
 )
 
 QUICK_PROMPTS = [
-    "Identify the most common attack vectors used against energy-sector ICS/OT systems.",
-    "Using Energy Sector sources, categorize top cybersecurity risks by OT, IT, and cyber-physical systems.",
-    "Draft policy recommendations to reduce insecure remote access risk for electric utilities.",
+    "What are the principal cybersecurity risks facing the telecommunications sector?",
+    "What federal cybersecurity requirements apply to telecommunications providers?",
+    "Draft policy recommendations to address cybersecurity risks in telecommunications networks.",
 ]
 
 # =========================
@@ -156,7 +156,7 @@ convo = st.session_state.conversations[cid]
 # Sidebar
 # =========================
 with st.sidebar:
-    st.header("Energy Cyber RAG")
+    st.header("Telecom Cyber RAG")
 
     if st.button("New analysis", use_container_width=True):
         _new_chat()
@@ -189,7 +189,7 @@ with st.sidebar:
         )
 
     st.divider()
-    st.caption("Best for NERC CIP, CISA, DOE C2M2, NIST, OT/ICS risk, and energy-sector policy development.")
+    st.caption("Supports telecommunications cybersecurity risk analysis, federal regulatory policy development, and mitigation strategies.")
 
 # =========================
 # Header
@@ -197,8 +197,8 @@ with st.sidebar:
 st.markdown(
     """
     <div class="app-header">
-        <h1>Energy Sector Cybersecurity Risk Mitigation Assistant</h1>
-        <p>Grounded policy and risk analysis over NERC CIP, CISA, DOE, NIST, FERC, and OT/ICS cybersecurity sources.</p>
+        <h1>Telecommunications Sector Cybersecurity RAG Assistant</h1>
+        <p>Evidence-grounded analysis of U.S. telecommunications cybersecurity regulatory policy.</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -219,7 +219,7 @@ for m in convo["messages"]:
     with st.chat_message(m["role"]):
         st.markdown(m["content"])
 
-prompt = st.chat_input("Ask about energy-sector cyber risk, policy, controls, or compliance gaps...")
+prompt = st.chat_input("Ask about telecommunications cybersecurity risks, regulatory policy, controls, or compliance gaps...")
 active_prompt = prompt or st.session_state.pending_prompt
 if st.session_state.pending_prompt:
     st.session_state.pending_prompt = None
