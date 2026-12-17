@@ -87,8 +87,8 @@ def ensure_index(pc, index_name, dimension, cloud, region):
             time.sleep(2)
 
 
-def reset_index(index) -> None:
-    index.delete(delete_all=True)
+def reset_index(index, namespace: str = "") -> None:
+    index.delete(delete_all=True, namespace=namespace)
 
 
 def batch(iterable, n: int):
@@ -165,7 +165,10 @@ def main(chunks_path: str, reset: bool = False, namespace: str = ""):
     openai_key = os.getenv("OPENAI_API_KEY")
     pinecone_key = os.getenv("PINECONE_API_KEY")
 
-    index_name = os.getenv("PINECONE_INDEX", "reviews-index")
+    index_name = os.getenv("PINECONE_INDEX")
+
+    if not index_name or not index_name.strip():
+        raise RuntimeError("Missing PINECONE_INDEX")
     cloud = os.getenv("PINECONE_CLOUD", "aws")
     region = os.getenv("PINECONE_REGION", "us-east-1")
 
@@ -204,7 +207,7 @@ def main(chunks_path: str, reset: bool = False, namespace: str = ""):
 
     if reset:
         print("⚠️ Resetting index...")
-        reset_index(index)
+        reset_index(index, pinecone_namespace)
 
     # =====================================================
     # Index stats
@@ -237,12 +240,16 @@ def main(chunks_path: str, reset: bool = False, namespace: str = ""):
                 "chunk_id": item["chunk_id"],
                 "source_file": item["source_file"],
                 "document_title": item["document_title"],
+                "source_family": item["source_family"],
                 "organization": item["organization"],
                 "document_type": item["document_type"],
+                "regulation_family": item.get("regulation_family", ""),
+                "topic": item.get("topic", ""),
                 "sector": item["sector"],
                 "page_number": int(item.get("page_number", 0)),
                 "chunk_index": int(item.get("chunk_index", 0)),
                 "text": item.get("text", "")[:4000],  # prevent oversized payloads
+                "keywords": item.get("keywords", []),
                 "controls": controls,  # 🔥 NEW: control-aware retrieval
             }
 
