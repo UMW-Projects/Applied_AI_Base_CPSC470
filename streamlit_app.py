@@ -285,16 +285,35 @@ def _sources_for_ids(source_ids: list, index: dict) -> list:
     return sources
 
 
+INSUFFICIENT_CONTEXT_MESSAGE = (
+    "The available evidence is insufficient to provide "
+    "a grounded answer to your question.\n\n"
+    "Consider adding relevant, authoritative source documents "
+    "to the `data/pdf/` folder and rebuilding and indexing "
+    "the knowledge corpus to provide the pipeline with "
+    "sufficient evidence."
+)
+
+
+def _response_text(out: dict) -> str:
+    if out.get("INSUFFICIENT_CONTEXT"):
+        return INSUFFICIENT_CONTEXT_MESSAGE
+    return out.get("answer_summary") or out.get("summary") or ""
+
+
 def render_response(out: dict):
     source_index = _source_index(out)
     attack_vectors = out.get("attack_vectors", [])
     risk_categories = out.get("risk_categories", [])
     has_structured_findings = bool(attack_vectors or risk_categories)
 
-    summary = out.get("answer_summary") or out.get("summary") or ""
+    summary = _response_text(out)
     if summary:
-        st.subheader("Answer")
-        st.write(summary)
+        if out.get("INSUFFICIENT_CONTEXT"):
+            st.subheader("Insufficient Context")
+        else:
+            st.subheader("Answer")
+        st.markdown(summary)
         st.divider()
 
     points = out.get("key_points", [])
@@ -443,5 +462,5 @@ if active_prompt:
 
             convo["messages"].append({
                 "role": "assistant",
-                "content": out.get("answer_summary", "") or out.get("summary", "")
+                "content": _response_text(out)
             })
