@@ -152,6 +152,8 @@ def detect_organization(query: str) -> Optional[str]:
         "FCC": [
             "fcc",
             "federal communications commission",
+            "csric",
+            "communications security, reliability, and interoperability council",
         ],
         "NIST": [
             "nist",
@@ -168,10 +170,6 @@ def detect_organization(query: str) -> Optional[str]:
         "DHS": [
             "dhs",
             "department of homeland security",
-        ],
-        "CSRIC": [
-            "csric",
-            "communications security, reliability, and interoperability council",
         ],
     }
 
@@ -358,6 +356,12 @@ def _fallback_retrieve(
             "document_title": item.get("document_title"),
             "organization": item.get("organization"),
             "document_type": item.get("document_type"),
+            "source_family": item.get("source_family"),
+            "regulation_family": item.get("regulation_family"),
+            "topic": item.get("topic"),
+            "sector": item.get("sector"),
+            "chunk_index": item.get("chunk_index"),
+            "keywords": item.get("keywords", []),
             "page_number": item.get("page_number"),
             "text": text,
             "controls": controls,
@@ -531,6 +535,10 @@ def _web_docs_to_contexts(docs: List[Dict[str, str]]) -> List[Dict[str, Any]]:
                 "document_title": title,
                 "organization": org,
                 "document_type": "Web Search Result",
+                "source_family": "",
+                "regulation_family": "",
+                "topic": "",
+                "keywords": [],
                 "sector": "Telecommunications",
                 "page_number": 0,
                 "chunk_index": idx,
@@ -551,6 +559,10 @@ def _pinecone_metadata_from_context(context: Dict[str, Any]) -> Dict[str, Any]:
         "document_title": str(context.get("document_title") or "External source"),
         "organization": str(context.get("organization") or "External"),
         "document_type": str(context.get("document_type") or "Web Search Result"),
+        "source_family": str(context.get("source_family") or ""),
+        "regulation_family": str(context.get("regulation_family") or ""),
+        "topic": str(context.get("topic") or ""),
+        "keywords": [str(k) for k in (context.get("keywords") or [])],
         "sector": str(context.get("sector") or "Telecommunications"),
         "page_number": int(context.get("page_number") or 0),
         "chunk_index": int(context.get("chunk_index") or 0),
@@ -666,6 +678,10 @@ def _retrieval_sources(contexts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "source_file": context.get("source_file"),
             "page_number": context.get("page_number"),
             "source_url": context.get("source_url"),
+            "organization": context.get("organization"),
+            "source_family": context.get("source_family"),
+            "regulation_family": context.get("regulation_family"),
+            "sector": context.get("sector"),
             "document_type": context.get("document_type"),
             "retrieved_at": context.get("retrieved_at"),
             "is_external": bool(context.get("is_external", False)),
@@ -688,6 +704,11 @@ def _source_from_context(context: Dict[str, Any], excerpt: Optional[str] = None)
         "source_file": context.get("source_file"),
         "page_number": context.get("page_number"),
         "source_url": context.get("source_url"),
+        "organization": context.get("organization"),
+        "source_family": context.get("source_family"),
+        "document_type": context.get("document_type"),
+        "regulation_family": context.get("regulation_family"),
+        "sector": context.get("sector"),
         "excerpt": _clean_excerpt(excerpt or context.get("text") or "", 220),
     }
 
@@ -849,6 +870,12 @@ def retrieve(
                 "document_title": meta.get("document_title"),
                 "organization": meta.get("organization"),
                 "document_type": meta.get("document_type"),
+                "source_family": meta.get("source_family"),
+                "regulation_family": meta.get("regulation_family"),
+                "topic": meta.get("topic"),
+                "sector": meta.get("sector"),
+                "chunk_index": meta.get("chunk_index"),
+                "keywords": meta.get("keywords", []),
                 "page_number": meta.get("page_number"),
                 "text": text,
                 "controls": controls,
@@ -911,6 +938,9 @@ def build_prompt(query, contexts, agg, workflow):
 [org] {c.get("organization")}
 [title] {c.get("document_title")}
 [type] {c.get("document_type")}
+[source_family] {c.get("source_family") or "Unspecified"}
+[regulation_family] {c.get("regulation_family") or "Unspecified"}
+[sector] {c.get("sector") or "Unspecified"}
 [page] {c.get("page_number")}
 [source_url] {source_url}
 [retrieved_at] {retrieved_at}
