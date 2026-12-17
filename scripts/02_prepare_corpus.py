@@ -1,4 +1,5 @@
 import os
+import csv
 import json
 import re
 from pathlib import Path
@@ -9,14 +10,103 @@ from PyPDF2 import PdfReader
 ROOT_DIR = Path(__file__).resolve().parent.parent
 BASE_DIR = ROOT_DIR / "data" / "pdf"
 OUTPUT_FILE = ROOT_DIR / "data" / "critical_infra_corpus.jsonl"
+METADATA_FILE = BASE_DIR / "document_metadata.csv"
 
-SECTOR = "Energy"
-ORGANIZATION = "NERC"
-REGULATION_FAMILY = "NERC CIP"
-DOCUMENT_TYPE = "Standard"
+SECTOR = "Telecommunications"
+
+SOURCE_FAMILIES = {
+    "Regulatory",
+    "Administrative",
+    "Industry",
+    "Academia"
+}
+
+REQUIRED_METADATA_FIELDS = (
+    "source_file",
+    "document_title",
+    "source_family",
+    "organization",
+    "document_type"
+)
 
 CHUNK_SIZE = 800  # characters per chunk
 # ------------------------
+
+
+def load_document_metadata():
+    if not METADATA_FILE.is_file():
+        raise ValueError(f"Metadata manifest not found: {METADATA_FILE}")
+
+    metadata = {}
+
+    with METADATA_FILE.open(
+        encoding="utf-8-sig", newline=""
+    ) as f:
+        reader = csv.DictReader(f)
+
+        expected_fields = set(REQUIRED_METADATA_FIELDS) | {
+            "regulation_family"
+        }
+
+        if (
+            set(reader.fieldnames or []) != expected_fields
+            or len(reader.fieldnames or []) != len(expected_fields)
+        ):
+            raise ValueError("Invalid metadata manifest column headings.")
+
+        for line_number, row in enumerate(reader, start=2):
+            if None in row or any(v is None for v in row.values()):
+                raise ValueError(
+                    f"Invalid CSV structure on line {line_number}."
+                )
+
+            row = {key: value.strip() for key, value in row.items()}
+
+            for field in REQUIRED_METADATA_FIELDS:
+                if not row[field]:
+                    raise ValueError(
+                        f"Missing {field} on line {line_number}."
+                    )
+
+            filename = row["source_file"]
+
+            if filename in metadata:
+                raise ValueError(
+                    f"Duplicate metadata entry: {filename}"
+                )
+
+            if row["source_family"] not in SOURCE_FAMILIES:
+                raise ValueError(
+                    f"Invalid source family for {filename}: "
+                    f"{row['source_family']}"
+                )
+
+            metadata[filename] = row
+
+    pdf_names = {p.name for p in BASE_DIR.glob("*.pdf")}
+
+    missing = pdf_names - metadata.keys()
+    extra = metadata.keys() - pdf_names
+
+    errors = []
+
+    if missing:
+        errors.append(
+            "PDFs missing metadata: " + ", ".join(sorted(missing))
+        )
+
+    if extra:
+        errors.append(
+            "Metadata entries without PDFs: " + ", ".join(sorted(extra))
+        )
+
+    if errors:
+        raise ValueError("\n".join(errors))
+
+    if not pdf_names:
+        raise ValueError("No PDF source documents found.")
+
+    return metadata
 
 
 def clean_text(text):
@@ -56,10 +146,10 @@ def extract_keywords(text):
     return [w for w, _ in sorted_words[:5]]
 
 
-def process_pdf(pdf_path, chunk_id_start):
+def process_pdf(pdf_path, chunk_id_start, metadata):
     reader = PdfReader(pdf_path)
     pdf_name = os.path.basename(pdf_path)
-    title_guess = pdf_name.replace(".pdf", "").replace("_", " ")
+    document_title = metadata["document_title"]
 
     entries = []
     chunk_counter = chunk_id_start
@@ -75,14 +165,15 @@ def process_pdf(pdf_path, chunk_id_start):
 
         for idx, chunk in enumerate(chunks):
             entry = {
-                "chunk_id": f"energy-{chunk_counter:06d}",
+                "chunk_id": f"telecom-{chunk_counter:06d}",
                 "source_file": pdf_name,
-                "document_title": title_guess,
-                "organization": ORGANIZATION,
+                "document_title": document_title,
+                "source_family": metadata["source_family"],
+                "organization": metadata["organization"],
                 "sector": SECTOR,
-                "document_type": DOCUMENT_TYPE,
-                "regulation_family": REGULATION_FAMILY,
-                "topic": title_guess,
+                "document_type": metadata["document_type"],
+                "regulation_family": metadata["regulation_family"],
+                "topic": document_title,
                 "page_number": page_num,
                 "chunk_index": idx,
                 "text": chunk,
@@ -95,13 +186,20 @@ def process_pdf(pdf_path, chunk_id_start):
 
 
 def main():
-    pdf_files = [f for f in BASE_DIR.glob("*.pdf")]
+    try:
+        metadata = load_document_metadata()
+    except ValueError as exc:
+        raise SystemExit(f"Metadata validation failed: {exc}")
+
+    pdf_files = sorted(BASE_DIR.glob("*.pdf"))
     all_entries = []
     chunk_id_counter = 1
 
     for pdf in pdf_files:
         print(f"Processing: {pdf.name}")
-        entries, chunk_id_counter = process_pdf(pdf, chunk_id_counter)
+        entries, chunk_id_counter = process_pdf(
+            pdf, chunk_id_counter, metadata[pdf.name]
+        )
         all_entries.extend(entries)
 
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
