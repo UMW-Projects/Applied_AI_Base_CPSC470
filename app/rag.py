@@ -397,18 +397,19 @@ def _domain_from_url(url: str) -> str:
 
 
 def _infer_external_org(title: str, url: str) -> str:
-    haystack = f"{title} {url}".lower()
+    domain = (urlparse(url or "").hostname or "").lower()
     orgs = {
-        "nerc": "NERC",
-        "nist": "NIST",
-        "cisa": "CISA",
-        "ferc": "FERC",
-        "energy.gov": "DOE",
-        "doe": "DOE",
+        "fcc.gov": "FCC",
+        "nist.gov": "NIST",
+        "cisa.gov": "CISA",
+        "ntia.gov": "NTIA",
+        "dhs.gov": "DHS",
     }
-    for marker, org in orgs.items():
-        if marker in haystack:
+
+    for source_domain, org in orgs.items():
+        if domain == source_domain or domain.endswith("." + source_domain):
             return org
+
     return _domain_from_url(url)
 
 
@@ -433,7 +434,7 @@ def external_search(query: str, max_results: Optional[int] = None) -> List[Dict[
     limit = max_results or _env_int("SERPAPI_MAX_RESULTS", WEB_SEARCH_RESULTS_DEFAULT)
     search_query = os.getenv(
         "SERPAPI_QUERY_TEMPLATE",
-        "{query} critical infrastructure cybersecurity energy sector",
+        "{query} telecommunications cybersecurity federal regulatory policy",
     ).format(query=query)
 
     params = {
@@ -530,7 +531,7 @@ def _web_docs_to_contexts(docs: List[Dict[str, str]]) -> List[Dict[str, Any]]:
                 "document_title": title,
                 "organization": org,
                 "document_type": "Web Search Result",
-                "sector": "Energy",
+                "sector": "Telecommunications",
                 "page_number": 0,
                 "chunk_index": idx,
                 "text": chunk,
@@ -550,7 +551,7 @@ def _pinecone_metadata_from_context(context: Dict[str, Any]) -> Dict[str, Any]:
         "document_title": str(context.get("document_title") or "External source"),
         "organization": str(context.get("organization") or "External"),
         "document_type": str(context.get("document_type") or "Web Search Result"),
-        "sector": str(context.get("sector") or "Energy"),
+        "sector": str(context.get("sector") or "Telecommunications"),
         "page_number": int(context.get("page_number") or 0),
         "chunk_index": int(context.get("chunk_index") or 0),
         "text": str(context.get("text") or "")[:WEB_METADATA_TEXT_CHARS],
