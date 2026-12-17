@@ -149,17 +149,38 @@ def embed_texts(client: OpenAI, texts: List[str], model: str) -> List[List[float
 # =========================================================
 def detect_organization(query: str) -> Optional[str]:
     orgs = {
-        "nerc": "NERC",
-        "nist": "NIST",
-        "cisa": "CISA",
-        "ferc": "FERC",
-        "doe": "DOE",
+        "FCC": [
+            "fcc",
+            "federal communications commission",
+        ],
+        "NIST": [
+            "nist",
+            "national institute of standards and technology",
+        ],
+        "CISA": [
+            "cisa",
+            "cybersecurity and infrastructure security agency",
+        ],
+        "NTIA": [
+            "ntia",
+            "national telecommunications and information administration",
+        ],
+        "DHS": [
+            "dhs",
+            "department of homeland security",
+        ],
+        "CSRIC": [
+            "csric",
+            "communications security, reliability, and interoperability council",
+        ],
     }
 
     q = query.lower()
-    for k, v in orgs.items():
-        if k in q:
-            return v
+    for org, aliases in orgs.items():
+        for alias in aliases:
+            if re.search(r"\b" + re.escape(alias) + r"\b", q):
+                return org
+
     return None
 
 
