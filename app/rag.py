@@ -220,59 +220,10 @@ def _clean_excerpt(text: str, max_chars: int = 180) -> str:
     return trimmed + "..."
 
 
-def _extract_relevant_sentence(text: str, query: str) -> str:
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text or "") if s.strip()]
-    if not sentences:
-        return ""
-
-    query_terms = [term for term in re.findall(r"[a-z0-9]+", query.lower()) if len(term) > 3]
-    for sentence in sentences:
-        lower = sentence.lower()
-        if any(term in lower for term in query_terms):
-            return _clean_excerpt(sentence, 180)
-
-    return _clean_excerpt(sentences[0], 180)
 
 
-def _synthesize_local_answer(query: str, evidence: List[str]) -> str:
-    combined = " ".join(evidence).lower()
-    themes = []
-    if any(term in combined for term in ["remote access", "vendor", "third-party", "third party"]):
-        themes.append("remote access and third-party pathways into OT environments")
-    if any(term in combined for term in ["monitoring", "loss of view", "situational awareness", "detect"]):
-        themes.append("limited monitoring and loss of operator visibility")
-    if any(term in combined for term in ["incident", "response", "recovery", "resilien"]):
-        themes.append("incident response and recovery readiness gaps")
-    if any(term in combined for term in ["patch", "unpatched", "vulnerab"]):
-        themes.append("unpatched or vulnerable systems")
-    if any(term in combined for term in ["it and ot", "it/ot", "connectivity", "segmentation"]):
-        themes.append("IT/OT interconnection and segmentation weaknesses")
-    if any(term in combined for term in ["cyber-physical", "sensor", "false data", "control signal", "scada", "ics"]):
-        themes.append("cyber-physical manipulation of ICS, sensors, or control processes")
-
-    if not themes:
-        themes = ["asset visibility, monitoring, incident response, and resilience gaps"]
-
-    if "cisa" in combined or "cisa" in query.lower():
-        lead = "Recent CISA-relevant energy-sector risk themes center on"
-    elif "nerc" in combined or "nerc" in query.lower():
-        lead = "For NERC CIP and energy reliability policy, the strongest risk themes are"
-    elif "nist" in combined or "nist" in query.lower():
-        lead = "Mapped to NIST-style cyber risk management, the evidence points to"
-    else:
-        lead = "For U.S. energy-sector critical infrastructure, the strongest cybersecurity risk themes are"
-
-    return f"{lead} {', '.join(themes[:5])}."
 
 
-def _risk_source(c: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        "chunk_id": c.get("chunk_id"),
-        "document_title": c.get("document_title"),
-        "page_number": c.get("page_number"),
-        "source_url": c.get("source_url"),
-        "excerpt": _clean_excerpt(c.get("text") or "", 220),
-    }
 
 
 def _is_low_value_context(context: Dict[str, Any]) -> bool:
@@ -291,236 +242,14 @@ def _is_low_value_context(context: Dict[str, Any]) -> bool:
     return any(marker in text for marker in low_value_markers)
 
 
-def _build_risk_categories(contexts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    risk_patterns = [
-        (
-            "Operational Technology (OT)",
-            "Remote access and vendor access exposure",
-            ["remote access", "vendor", "third-party", "third party"],
-            "Compromised remote or vendor pathways can give attackers a route into control environments that were not designed for broad exposure.",
-            "Require MFA for remote access, broker access through monitored jump hosts, time-bound vendor sessions, and strict network segmentation."
-        ),
-        (
-            "Operational Technology (OT)",
-            "Loss of visibility or control in ICS/SCADA environments",
-            ["loss of view", "loss of control", "scada", "ics", "control system", "operator"],
-            "Energy operations depend on reliable telemetry and control; degraded visibility can delay safe operational decisions.",
-            "Deploy OT-aware monitoring, validate telemetry paths, maintain manual operating procedures, and exercise loss-of-view scenarios."
-        ),
-        (
-            "Operational Technology (OT)",
-            "Unpatched legacy OT assets and insecure protocols",
-            ["unpatched", "patch", "legacy", "modbus", "iec 61850", "clear text", "clear-text"],
-            "Legacy OT systems often have long lifecycles and weak protocol security, increasing exposure to known exploits and traffic manipulation.",
-            "Prioritize risk-based patching, compensating controls, protocol allowlisting, and segmented enclaves for systems that cannot be patched quickly."
-        ),
-        (
-            "Information Technology (IT)",
-            "Enterprise intrusion enabling OT pivoting",
-            ["it and ot", "it/ot", "connectivity", "segmentation", "corporate", "enterprise"],
-            "Attackers can use enterprise IT compromise as a staging point to reach OT networks when segmentation and monitoring are weak.",
-            "Separate IT and OT trust zones, enforce least privilege, monitor cross-zone traffic, and test incident containment between environments."
-        ),
-        (
-            "Information Technology (IT)",
-            "Ransomware, malware, and credential compromise",
-            ["ransomware", "malware", "credential", "phishing", "authentication", "password"],
-            "Business-network compromise can disrupt scheduling, billing, communications, and recovery coordination even when control systems remain intact.",
-            "Harden identity controls, require phishing-resistant MFA for privileged accounts, maintain offline backups, and rehearse ransomware playbooks."
-        ),
-        (
-            "Information Technology (IT)",
-            "Weak monitoring, vulnerability management, and incident response",
-            ["monitoring", "incident response", "vulnerability", "assessment", "detect", "response"],
-            "Delayed detection and unclear response roles increase attacker dwell time and slow restoration of essential energy functions.",
-            "Maintain asset inventories, tune detection for energy-sector threats, define response ownership, and run tabletop exercises with operations staff."
-        ),
-        (
-            "Cyber-Physical Systems",
-            "False data injection and sensor/telemetry manipulation",
-            ["false data", "sensor", "telemetry", "measurement", "data integrity"],
-            "Manipulated measurements can mislead automated or human decisions and cause unsafe or inefficient physical operations.",
-            "Use data validation, physics-aware anomaly detection, independent measurement checks, and fail-safe control logic."
-        ),
-        (
-            "Cyber-Physical Systems",
-            "Cascading failures across interconnected energy systems",
-            ["cascading", "interdepend", "cyber-physical", "integrated energy", "microgrid"],
-            "Tightly coupled electric, gas, thermal, and communications systems can propagate cyber impacts into physical reliability consequences.",
-            "Model cross-domain dependencies, isolate critical control paths, and exercise coordinated restoration across utilities and partners."
-        ),
-        (
-            "Cyber-Physical Systems",
-            "Command or control-signal manipulation",
-            ["command", "control signal", "control signals", "actuator", "manipulation", "injection"],
-            "Unauthorized command changes can affect breakers, generation, load management, or protective devices with direct operational consequences.",
-            "Authenticate control commands, monitor command sequences, restrict engineering workstation access, and verify protective relay settings."
-        ),
-    ]
-
-    categories: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    used_risks = set()
-    for category, risk, terms, impact, mitigation in risk_patterns:
-        matches = []
-        for context in contexts:
-            if _is_low_value_context(context):
-                continue
-            text = " ".join([
-                context.get("text") or "",
-                context.get("document_title") or "",
-                context.get("document_type") or "",
-            ]).lower()
-            if any(term in text for term in terms):
-                matches.append(context)
-        if not matches or risk in used_risks:
-            continue
-        used_risks.add(risk)
-        categories[category].append({
-            "risk": risk,
-            "why_it_matters": impact,
-            "mitigation_focus": mitigation,
-            "evidence": [m.get("chunk_id") for m in matches[:3] if m.get("chunk_id")],
-            "sources": [_risk_source(m) for m in matches[:3]],
-        })
-
-    ordered = []
-    for category in ["Operational Technology (OT)", "Information Technology (IT)", "Cyber-Physical Systems"]:
-        risks = categories.get(category, [])[:3]
-        if risks:
-            ordered.append({"category": category, "risks": risks})
-    return ordered
 
 
-def _build_attack_vectors(contexts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    vector_patterns = [
-        (
-            "Phishing and credential theft",
-            ["phishing", "spear-phishing", "credential", "password", "authentication"],
-            "Attackers use email, credential harvesting, or weak authentication to obtain access to enterprise accounts that can support later movement toward OT.",
-            "Identity systems, VPNs, remote access portals, administrator accounts, engineering workstations.",
-            "Use phishing-resistant MFA for privileged and remote access, monitor impossible travel and abnormal logins, and remove shared administrator credentials."
-        ),
-        (
-            "Exploitation of unpatched vulnerabilities",
-            ["unpatched", "vulnerability", "vulnerabilities", "exploit", "patch"],
-            "Known vulnerabilities in exposed services, enterprise systems, or OT support hosts give attackers reliable entry points.",
-            "Internet-facing systems, historians, HMIs, engineering workstations, Windows servers, remote access services.",
-            "Maintain asset inventory, prioritize exploited-known-vulnerability remediation, and apply compensating controls where OT patching requires outage windows."
-        ),
-        (
-            "Insecure remote access",
-            ["remote access", "vpn", "remote display", "remote attacker", "access vector"],
-            "Poorly controlled remote access can bypass physical isolation assumptions and create direct or indirect paths into ICS networks.",
-            "VPN gateways, remote desktop services, vendor maintenance connections, jump hosts.",
-            "Broker remote sessions through monitored jump hosts, require MFA, disable persistent vendor access, and segment remote access from control networks."
-        ),
-        (
-            "IT-to-OT pivoting",
-            ["it and ot", "it/ot", "connectivity", "segmentation", "corporate", "pivot"],
-            "Attackers compromise enterprise IT first, then use weak segmentation or trusted connections to approach OT assets.",
-            "Corporate networks, shared identity services, firewalls, data historians, OT demilitarized zones.",
-            "Enforce one-way or tightly governed conduits, monitor cross-zone traffic, and test containment between IT, OT DMZ, and control zones."
-        ),
-        (
-            "Supply-chain and vendor compromise",
-            ["supply chain", "supplier", "vendor", "third-party", "third party"],
-            "Compromise of vendors, software updates, or managed service pathways can introduce trusted access into sensitive energy environments.",
-            "Vendor remote access, software update channels, managed services, contractor accounts.",
-            "Require vendor access approval, software integrity validation, SBOM/procurement controls, and rapid offboarding of third-party credentials."
-        ),
-        (
-            "Malware or ransomware disruption",
-            ["malware", "ransomware", "worm", "virus", "encrypt"],
-            "Malware can disrupt business operations and, where pathways exist, affect OT support systems or recovery coordination.",
-            "Enterprise IT, backup systems, file shares, OT support servers, operator workstations.",
-            "Maintain offline backups, isolate recovery infrastructure, block unauthorized executables, and rehearse restoration of critical energy functions."
-        ),
-        (
-            "Protocol manipulation and command injection",
-            ["command", "control signal", "injection", "modbus", "iec 61850", "traffic manipulation", "message manipulation"],
-            "Attackers who reach control networks may manipulate messages, commands, or protocol traffic that affects physical operations.",
-            "SCADA communications, PLCs/RTUs, relays, substations, control-center networks.",
-            "Authenticate commands where possible, monitor command sequences, restrict engineering workstation access, and validate protective relay settings."
-        ),
-        (
-            "False data injection and telemetry manipulation",
-            ["false data", "telemetry", "sensor", "measurement", "data integrity", "loss of view"],
-            "Manipulated telemetry can mislead operators or automated control logic, creating unsafe operating decisions without obvious equipment failure.",
-            "Sensors, measurement channels, historians, EMS/SCADA displays, state-estimation inputs.",
-            "Use independent measurement validation, physics-aware anomaly detection, and fail-safe procedures for suspected loss-of-view conditions."
-        ),
-    ]
-
-    vectors = []
-    seen = set()
-    for name, terms, method, targets, mitigation in vector_patterns:
-        matches = []
-        for context in contexts:
-            if _is_low_value_context(context):
-                continue
-            text = " ".join([
-                context.get("text") or "",
-                context.get("document_title") or "",
-                context.get("document_type") or "",
-            ]).lower()
-            if any(term in text for term in terms):
-                matches.append(context)
-        if not matches or name in seen:
-            continue
-        seen.add(name)
-        vectors.append({
-            "vector": name,
-            "how_it_is_used": method,
-            "typical_targets": targets,
-            "mitigation_focus": mitigation,
-            "evidence": [m.get("chunk_id") for m in matches[:3] if m.get("chunk_id")],
-            "sources": [_risk_source(m) for m in matches[:3]],
-        })
-
-    return vectors[:6]
 
 
-def _summarize_risk_categories(risk_categories: List[Dict[str, Any]]) -> str:
-    if not risk_categories:
-        return ""
-
-    parts = []
-    for category in risk_categories:
-        risks = category.get("risks", []) or []
-        if not risks:
-            continue
-        names = [r.get("risk", "") for r in risks[:2] if r.get("risk")]
-        if names:
-            parts.append(f"{category.get('category')}: {', '.join(names)}")
-
-    if not parts:
-        return ""
-
-    return (
-        "The top energy-sector cybersecurity risks cluster around "
-        + "; ".join(parts)
-        + "."
-    )
 
 
-def _summarize_attack_vectors(attack_vectors: List[Dict[str, Any]]) -> str:
-    if not attack_vectors:
-        return ""
-    names = [item.get("vector", "") for item in attack_vectors[:5] if item.get("vector")]
-    if not names:
-        return ""
-    return "The most common energy-sector ICS/OT attack vectors in the retrieved evidence are " + ", ".join(names) + "."
 
 
-def _build_workflow_draft_text(query: str, evidence: List[str]) -> str:
-    base = _synthesize_local_answer(query, evidence)
-    if "ferc" in query.lower():
-        return (
-            "Each covered FERC-regulated operator shall conduct a documented gap assessment that compares its existing cyber controls against the current threat environment, including remote access, third-party access, patching, monitoring, and incident response. Where gaps are identified, the operator shall implement remediation measures, document compensating controls, and report status to the relevant oversight authority within a defined timeframe."
-        )
-    return (
-        f"{base} To close those gaps, each covered operator shall perform a documented control-gap assessment, remediate high-risk weaknesses, and maintain evidence of ongoing monitoring and response readiness."
-    )
 
 
 def _build_local_grounded_response(
@@ -530,102 +259,20 @@ def _build_local_grounded_response(
     agg: Optional[Dict[str, Any]] = None,
     include_debug: bool = False,
 ) -> Dict[str, Any]:
-    if not contexts:
-        result = {
-            "answer_summary": "I could not find enough local evidence to answer that question confidently.",
-            "key_points": [
-                "No relevant corpus chunks were available for this request.",
-            ],
-            "sources": [],
-            "confidence": "Low",
-        }
-        if include_debug and agg is not None:
-            result["debug"] = {"workflow": workflow, "num_contexts": 0, "control_families": agg}
-        return result
+    result = {
+        "answer_summary": (
+            "Model-generated analysis is currently unavailable. "
+            "Any retrieved sources are presented for review, "
+            "but no substantive conclusions have been generated."
+        ),
+        "sources": [
+            _source_from_context(c) for c in contexts[:6]
+        ],
+        "used_chunk_ids": [],
+        "confidence": "Low",
+    }
 
-    top_contexts = contexts[:6]
-    risk_categories = _build_risk_categories(contexts)
-    attack_vectors = _build_attack_vectors(contexts)
-    evidence = []
-    for c in top_contexts:
-        text = c.get("text") or ""
-        sentence = _extract_relevant_sentence(text, query)
-        if sentence:
-            evidence.append(sentence)
-        else:
-            evidence.append(_clean_excerpt(text, 180))
-
-    evidence = [e for e in evidence if e]
-
-    attack_summary = _summarize_attack_vectors(attack_vectors)
-    category_summary = _summarize_risk_categories(risk_categories)
-
-    if workflow:
-        answer_text = attack_summary or category_summary or _synthesize_local_answer(query, evidence[:4])
-        draft_text = _build_workflow_draft_text(query, evidence[:4])
-
-        result = {
-            "answer_summary": answer_text,
-            "key_requirements": [
-                {
-                    "requirement": draft_text,
-                    "evidence": [c.get("chunk_id") for c in top_contexts if c.get("chunk_id")],
-                    "confidence": "Medium",
-                }
-            ],
-            "policy_recommendations": [
-                {
-                    "recommendation": draft_text,
-                    "priority": "Med",
-                    "owner": "Security and compliance team",
-                    "effort": "Low",
-                    "evidence": [c.get("chunk_id") for c in top_contexts if c.get("chunk_id")],
-                }
-            ],
-            "draft_policy_language": [draft_text],
-            "sources": [_risk_source(c) for c in top_contexts],
-            "confidence": "Medium",
-            "used_chunk_ids": [c.get("chunk_id") for c in top_contexts if c.get("chunk_id")],
-        }
-    else:
-        answer_text = attack_summary or category_summary or _synthesize_local_answer(query, evidence[:4])
-
-        structured_sources = [
-            source
-            for item in attack_vectors
-            for source in item.get("sources", [])
-        ]
-
-        result = {
-            "answer_summary": answer_text,
-            "key_points": [
-                f"{item['vector']}: {item['how_it_is_used']}"
-                for item in attack_vectors
-            ][:6] or [
-                f"{item['risk']}: {item['why_it_matters']}"
-                for category in risk_categories
-                for item in category.get("risks", [])
-            ][:6] or evidence[:6],
-            "sources": structured_sources or [
-                {
-                    "chunk_id": c.get("chunk_id"),
-                    "document_title": c.get("document_title"),
-                    "page_number": c.get("page_number"),
-                    "source_url": c.get("source_url"),
-                    "excerpt": _clean_excerpt(c.get("text") or "", 220),
-                }
-                for c in top_contexts
-            ],
-            "confidence": "Medium",
-            "used_chunk_ids": [c.get("chunk_id") for c in top_contexts if c.get("chunk_id")],
-        }
-
-        if risk_categories and (wants_risk_categorization(query) or not attack_vectors):
-            result["risk_categories"] = risk_categories
-        if attack_vectors:
-            result["attack_vectors"] = attack_vectors
-
-    if include_debug and agg is not None:
+    if include_debug:
         result["debug"] = {
             "workflow": workflow,
             "num_contexts": len(contexts),
@@ -1451,26 +1098,6 @@ def generate_grounded_response(
         out["debug"]["external_search"] = external_stats
         if generation_error:
             out["debug"]["generation_error"] = generation_error
-
-    if wants_attack_vectors(query) and not out.get("attack_vectors"):
-        attack_vectors = _build_attack_vectors(contexts)
-        if attack_vectors:
-            out["attack_vectors"] = attack_vectors
-            out["answer_summary"] = out.get("answer_summary") or _summarize_attack_vectors(attack_vectors)
-            out["key_points"] = [
-                f"{item['vector']}: {item['how_it_is_used']}"
-                for item in attack_vectors
-            ][:6]
-
-    if wants_risk_categorization(query) and not out.get("risk_categories"):
-        risk_categories = _build_risk_categories(contexts)
-        if risk_categories:
-            out["risk_categories"] = risk_categories
-            out["key_points"] = [
-                f"{risk['risk']}: {risk['why_it_matters']}"
-                for category in risk_categories
-                for risk in category.get("risks", [])
-            ][:6]
 
     if wants_attack_vectors(query) and not wants_risk_categorization(query):
         out.pop("risk_categories", None)
