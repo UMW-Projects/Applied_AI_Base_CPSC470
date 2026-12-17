@@ -42,7 +42,7 @@ Handles:
 - OpenAI generation.
 - JSON parsing and output cleanup.
 
-### `scripts/02_prepare_energy_json.py`
+### `scripts/02_prepare_corpus.py`
 
 Extracts text from PDFs.
 

@@ -47,7 +47,7 @@ When changing code:
 2. Rebuild the corpus:
 
    ```bash
-   python -m scripts.02_prepare_energy_json
+   python -m scripts.02_prepare_corpus
    ```
 
 3. Re-index Pinecone:

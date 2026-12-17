@@ -128,7 +128,7 @@ Resolution:
 Verification:
 
 ```bash
-python -m scripts.02_prepare_energy_json
+python -m scripts.02_prepare_corpus
 ```
 
 Then inspect relevant lines in `data/critical_infra_corpus.jsonl`.

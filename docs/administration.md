@@ -8,7 +8,7 @@ Administration means keeping the app's data and settings healthy.
 2. Rebuild the corpus:
 
    ```bash
-   python -m scripts.02_prepare_energy_json
+   python -m scripts.02_prepare_corpus
    ```
 
 3. Re-index in Pinecone:

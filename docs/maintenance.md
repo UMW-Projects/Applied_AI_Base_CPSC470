@@ -17,7 +17,7 @@ Weekly or before important use:
 Run after changing PDFs:
 
 ```bash
-python -m scripts.02_prepare_energy_json
+python -m scripts.02_prepare_corpus
 ```
 
 Expected result: `data/critical_infra_corpus.jsonl` is rewritten.

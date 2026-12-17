@@ -21,7 +21,7 @@ Expected result: your prompt may show `(venv)`.
 The corpus is the searchable text collection.
 
 ```bash
-python -m scripts.02_prepare_energy_json
+python -m scripts.02_prepare_corpus
 ```
 
 What this does:

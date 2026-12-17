@@ -420,7 +420,7 @@ Python virtual environment activated.
 Populate `data/pdf/` with approved source documents, then run:
 
 ```bash
-python -m scripts.02_prepare_energy_json
+python -m scripts.02_prepare_corpus
 ```
 
 This script extracts text from the PDF documents, prepares text
@@ -513,7 +513,7 @@ python -m streamlit run streamlit_app.py
 ## Rebuild the Corpus
 
 ```bash
-python -m scripts.02_prepare_energy_json
+python -m scripts.02_prepare_corpus
 ```
 
 ## Re-upload the Corpus to Pinecone

@@ -58,7 +58,7 @@ Warning: do not mix embeddings from different models in the same Pinecone index 
 2. Rebuild:
 
    ```bash
-   python -m scripts.02_prepare_energy_json
+   python -m scripts.02_prepare_corpus
    ```
 
 3. Re-index:

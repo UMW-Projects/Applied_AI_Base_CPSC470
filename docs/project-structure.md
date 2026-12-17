@@ -41,7 +41,7 @@ Contains command-line tools.
 
 | File | Meaning |
 | --- | --- |
-| `02_prepare_energy_json.py` | Extracts text from PDFs and writes JSONL chunks. |
+| `02_prepare_corpus.py` | Extracts text from PDFs and writes JSONL chunks. |
 | `03_index_pinecone.py` | Uploads corpus vectors to Pinecone. |
 | `04_query_bot.py` | Runs a question from the terminal. |
 | `05_eval_grounding.py` | Runs sample grounded-response checks. |

@@ -36,7 +36,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    PDFs[data/pdf/*.pdf] --> Extract[scripts/02_prepare_energy_json.py]
+    PDFs[data/pdf/*.pdf] --> Extract[scripts/02_prepare_corpus.py]
     Extract --> JSONL[data/critical_infra_corpus.jsonl]
     JSONL --> Index[scripts/03_index_pinecone.py]
     Index --> Embeddings[OpenAI embeddings]
@@ -52,7 +52,7 @@ flowchart TD
 | `app/control_families.py` | Keyword-based control detection. |
 | `control_families.py` | Top-level duplicate used by scripts and `app/rag.py` imports. |
 | `config.py` | Loads `.env` and exposes helper functions. |
-| `scripts/02_prepare_energy_json.py` | Converts PDFs into JSONL chunks. |
+| `scripts/02_prepare_corpus.py` | Converts PDFs into JSONL chunks. |
 | `scripts/03_index_pinecone.py` | Embeds chunks and upserts vectors to Pinecone. |
 | `scripts/04_query_bot.py` | CLI query tool. |
 | `scripts/05_eval_grounding.py` | Sample response evaluation. |

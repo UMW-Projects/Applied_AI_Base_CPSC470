@@ -39,7 +39,7 @@ pip install -r requirements.txt
 If the JSONL file is missing, rebuild it:
 
 ```bash
-python -m scripts.02_prepare_energy_json
+python -m scripts.02_prepare_corpus
 ```
 
 ## Restore Pinecone
