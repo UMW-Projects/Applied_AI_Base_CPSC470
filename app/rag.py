@@ -197,10 +197,18 @@ def wants_workflow_output(query: str) -> bool:
 
 def wants_risk_categorization(query: str) -> bool:
     q = query.lower()
-    category_terms = ["categorize", "categorise", "category", "categories", "operational technology", "cyber-physical", "cyber physical"]
-    risk_terms = ["risk", "threat", "warning", "vulnerability", "attack"]
-    explicit_short_categories = bool(re.search(r"\bot\b", q) and re.search(r"\bit\b", q))
-    return (any(term in q for term in category_terms) or explicit_short_categories) and any(term in q for term in risk_terms)
+    category_terms = [
+        "categorize", "categorise", "category",
+        "categories", "classify", "classification"
+    ]
+    risk_terms = [
+        "risk", "threat", "warning", "vulnerability",
+        "vulnerabilities", "attack"
+    ]
+    return (
+        any(term in q for term in category_terms)
+        and any(term in q for term in risk_terms)
+    )
 
 
 def wants_attack_vectors(query: str) -> bool:
