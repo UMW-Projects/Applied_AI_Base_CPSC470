@@ -1,14 +1,14 @@
 """
-Discover and ingest energy-sector cybersecurity sources into Pinecone.
+Discover and ingest telecommunications cybersecurity sources into Pinecone.
 
-This script is for keeping the Critical Infrastructure Energy RAG corpus fresh.
+This script is for keeping the Telecommunications Cybersecurity RAG corpus current.
 It can discover URLs with SerpAPI, read URLs from a file, or ingest direct URLs.
 Each scraped document is chunked, embedded, compared against existing Pinecone
 vectors, and only novel chunks are upserted.
 
 Examples:
   python -m scripts.06_ingest_web_sources
-  python -m scripts.06_ingest_web_sources --query "CISA energy sector ICS advisory"
+  python -m scripts.06_ingest_web_sources --query "CISA telecommunications cybersecurity advisory"
   python -m scripts.06_ingest_web_sources --urls-file urls.txt
   python -m scripts.06_ingest_web_sources --url https://www.cisa.gov/news-events/cybersecurity-advisories
   python -m scripts.06_ingest_web_sources --dry-run
@@ -59,7 +59,7 @@ except ImportError:
 
 load_dotenv()
 
-LOGGER = logging.getLogger("energy_web_ingest")
+LOGGER = logging.getLogger("telecom_web_ingest")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
 
 EMBED_MODEL_DEFAULT = "text-embedding-3-small"
@@ -75,33 +75,30 @@ UPSERT_BATCH_SIZE = 100
 BACKOFF_MAX_SLEEP = 30
 
 DEFAULT_SEARCH_QUERIES = [
-    "CISA energy sector industrial control systems advisory",
-    "CISA ICS advisory electric utility operational technology cybersecurity",
-    "NIST SP 800-82 industrial control systems energy sector cybersecurity",
-    "DOE C2M2 energy sector cybersecurity maturity model guidance",
-    "DOE energy delivery systems cybersecurity roadmap OT ICS",
-    "NERC CIP remote access supply chain cybersecurity guidance",
-    "FERC NERC CIP cybersecurity reliability standard energy infrastructure",
-    "INL PNNL energy sector OT cybersecurity threat mitigation",
-    "electric sector cyber threat vulnerability analysis OT ICS",
-    "critical infrastructure energy sector ransomware OT cybersecurity advisory",
+    "FCC telecommunications cybersecurity regulatory requirements",
+    "FCC telecommunications cybersecurity proposed rules",
+    "FCC CSRIC telecommunications network cybersecurity recommendations",
+    "CISA telecommunications cybersecurity advisories",
+    "CISA communications infrastructure cybersecurity guidance",
+    "NIST telecommunications cybersecurity risk management guidance",
+    "NTIA telecommunications network cybersecurity policy",
+    "DHS communications sector cybersecurity threat assessment",
+    "GAO telecommunications cybersecurity regulatory oversight",
+    "telecommunications network cybersecurity threats and mitigation",
 ]
 
 PREFERRED_DOMAINS = (
+    "fcc.gov",
     "cisa.gov",
-    "energy.gov",
     "nist.gov",
-    "ferc.gov",
-    "nerc.com",
-    "inl.gov",
-    "pnnl.gov",
-    "ornl.gov",
-    "anl.gov",
-    "epri.com",
+    "ntia.gov",
+    "dhs.gov",
     "regulations.gov",
+    "federalregister.gov",
     "congress.gov",
     "gao.gov",
 )
+
 
 
 def env_required(name: str) -> str:
@@ -139,24 +136,22 @@ def is_allowed_url(url: str, allow_any_domain: bool = False) -> bool:
 
 
 def infer_organization(url: str, title: str = "") -> str:
-    haystack = f"{url} {title}".lower()
+    domain = domain_of(url)
+
     mapping = {
-        "cisa": "CISA",
-        "nist": "NIST",
-        "energy.gov": "DOE",
-        "doe": "DOE",
-        "ferc": "FERC",
-        "nerc": "NERC",
-        "inl": "INL",
-        "pnnl": "PNNL",
-        "ornl": "ORNL",
-        "anl": "ANL",
-        "epri": "EPRI",
+        "fcc.gov": "FCC",
+        "nist.gov": "NIST",
+        "cisa.gov": "CISA",
+        "ntia.gov": "NTIA",
+        "dhs.gov": "DHS",
     }
-    for marker, org in mapping.items():
-        if marker in haystack:
+
+    for host, org in mapping.items():
+        if domain == host or domain.endswith(f".{host}"):
             return org
-    return domain_of(url) or "External"
+
+    return domain or "External"
+
 
 
 def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> List[str]:
@@ -381,7 +376,11 @@ def build_vectors(
             "document_title": scraped["title"][:250],
             "organization": organization,
             "document_type": "Web Source",
-            "sector": "Energy",
+            "source_family": "",
+            "regulation_family": "",
+            "topic": "",
+            "keywords": [],
+            "sector": "Telecommunications",
             "page_number": 0,
             "chunk_index": idx,
             "text": chunk[:4000],
@@ -423,7 +422,7 @@ def unique_urls(urls: Iterable[str], allow_any_domain: bool) -> List[str]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Ingest novel web sources into Pinecone for the Energy RAG bot.")
+    parser = argparse.ArgumentParser(description="Ingest novel web sources into Pinecone for the Telecommunications Cybersecurity RAG Assistant.")
     parser.add_argument("--url", action="append", default=[], help="URL to ingest. Can be repeated.")
     parser.add_argument("--urls-file", help="File containing URLs, one per line.")
     parser.add_argument("--query", action="append", default=[], help="SerpAPI query. Can be repeated.")
@@ -496,7 +495,7 @@ def main() -> None:
             "organization": infer_organization(scraped["url"], scraped["title"]),
             "document_title": scraped["title"],
             "document_type": "Web Source",
-            "sector": "Energy",
+            "sector": "Telecommunications",
             "source_url": scraped["url"],
         }
         embed_inputs = [embedding_text(base_metadata, chunk) for chunk in chunks]
