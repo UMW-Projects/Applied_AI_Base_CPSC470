@@ -2,6 +2,7 @@ import os
 import json
 import re
 import datetime
+import time
 import hashlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -823,7 +824,22 @@ def retrieve(
     top_k: int = 8,
     min_score: float = 0.65,
     exclude_owner_responses: bool = True,
+    execution_status: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
+
+    fallback_enabled = _env_bool(
+        "INTERNAL_RETRIEVAL_FALLBACK_ENABLED", True
+    )
+
+    if execution_status is not None:
+        execution_status.update({
+            "status": "started",
+            "mechanism": "pinecone_vector",
+            "fallback_enabled": fallback_enabled,
+            "fallback_activated": False,
+            "error_type": None,
+        })
+
     try:
         client = OpenAI(api_key=_env("OPENAI_API_KEY"))
         pc = Pinecone(api_key=_env("PINECONE_API_KEY"))
@@ -896,14 +912,48 @@ def retrieve(
             seen.add(c["chunk_id"])
             deduped.append(c)
 
+        if execution_status is not None:
+            execution_status["status"] = "success"
+
         return deduped
-    except Exception:
-        return _fallback_retrieve(
-            query=query,
-            top_k=top_k,
-            min_score=min_score,
-            exclude_owner_responses=exclude_owner_responses,
-        )
+
+    except Exception as exc:
+        if execution_status is not None:
+            execution_status["error_type"] = type(exc).__name__
+
+        if not fallback_enabled:
+            if execution_status is not None:
+                execution_status["status"] = "failed"
+
+            raise RuntimeError(
+                f"Internal retrieval failed ({type(exc).__name__}); "
+                "fallback disabled"
+            ) from exc
+
+        if execution_status is not None:
+            execution_status.update({
+                "status": "fallback_started",
+                "mechanism": "local_keyword",
+                "fallback_activated": True,
+            })
+
+        try:
+            fallback_contexts = _fallback_retrieve(
+                query=query,
+                top_k=top_k,
+                min_score=min_score,
+                exclude_owner_responses=exclude_owner_responses,
+            )
+        except Exception as fallback_exc:
+            if execution_status is not None:
+                execution_status["status"] = "failed"
+                execution_status["fallback_error_type"] = type(fallback_exc).__name__
+            raise
+
+        if execution_status is not None:
+            execution_status["status"] = "fallback_success"
+
+        return fallback_contexts
 
 
 # =========================================================
@@ -1069,12 +1119,77 @@ def generate_grounded_response(
     include_debug: bool = False,
 ):
 
+    execution_start = time.perf_counter()
+
+    execution_metrics = {
+        "total_seconds": None,
+        "internal_retrieval_seconds": 0.0,
+        "external_retrieval_seconds": 0.0,
+        "generation_seconds": 0.0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_generation_tokens": 0,
+    }
+
     workflow = wants_workflow_output(query)
 
     internal_enabled = _env_bool("INTERNAL_RETRIEVAL_ENABLED", True)
     external_enabled = _env_bool("EXTERNAL_RETRIEVAL_ENABLED", True)
 
-    contexts = retrieve(query, top_k=top_k) if internal_enabled else []
+    configuration = {
+        "generation_model": os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
+        "embedding_model": os.getenv("OPENAI_EMBED_MODEL", EMBED_MODEL_DEFAULT),
+        "top_k": top_k,
+        "min_score": 0.65,
+        "temperature": 0,
+        "internal_retrieval_enabled": internal_enabled,
+        "internal_retrieval_fallback_enabled": _env_bool(
+            "INTERNAL_RETRIEVAL_FALLBACK_ENABLED", True
+        ),
+        "external_retrieval_enabled": external_enabled,
+        "external_persistence_enabled": _env_bool("EXTERNAL_PERSISTENCE_ENABLED", False),
+    }
+
+    execution_integrity = {
+        "internal_retrieval": {
+            "status": "disabled" if not internal_enabled else "pending",
+            "mechanism": None,
+            "fallback_enabled": configuration["internal_retrieval_fallback_enabled"],
+            "fallback_activated": False,
+            "error_type": None,
+        }
+    }
+
+    def attach_execution_metrics(out):
+        if include_debug:
+            execution_metrics["total_seconds"] = round(
+                time.perf_counter() - execution_start, 6
+            )
+            debug = out.setdefault("debug", {})
+            debug["execution_metrics"] = execution_metrics
+            debug["configuration"] = configuration
+            debug["execution_integrity"] = execution_integrity
+        return out
+
+    retrieval_start = time.perf_counter()
+    contexts = retrieve(
+        query,
+        top_k=top_k,
+        execution_status=execution_integrity["internal_retrieval"],
+    ) if internal_enabled else []
+
+    if internal_enabled:
+        execution_metrics["internal_retrieval_seconds"] = round(
+            time.perf_counter() - retrieval_start, 6
+        )
+
+    pipeline_states = {
+        "internal_contexts": contexts,
+        "external_contexts": [],
+        "combined_contexts": [],
+        "augmented_prompt": None,
+        "raw_model_response": None,
+    } if include_debug else None
 
     try:
         client = OpenAI(api_key=_env("OPENAI_API_KEY"))
@@ -1089,10 +1204,19 @@ def generate_grounded_response(
         )
         out = _sanitize_generated_output(out, contexts)
         out["retrieval_sources"] = _retrieval_sources(contexts)
-        return out
+
+        if include_debug:
+            pipeline_states["combined_contexts"] = contexts
+            out.setdefault("debug", {})["pipeline_states"] = pipeline_states
+
+        return attach_execution_metrics(out)
 
     if external_enabled:
+        external_start = time.perf_counter()
         external_contexts, external_stats = refresh_external_contexts(query, client)
+        execution_metrics["external_retrieval_seconds"] = round(
+            time.perf_counter() - external_start, 6
+        )
     else:
         external_contexts = []
         external_stats = {
@@ -1100,9 +1224,15 @@ def generate_grounded_response(
             "external_chunks": 0,
             "pinecone_upserted": 0,
         }
+    if include_debug:
+        pipeline_states["external_contexts"] = external_contexts
+
     combined_limit = max(top_k + len(external_contexts), top_k)
     contexts = _dedupe_contexts(contexts + external_contexts, limit=combined_limit)
     agg = aggregate_contexts(contexts)
+
+    if include_debug:
+        pipeline_states["combined_contexts"] = contexts
 
     if not contexts:
         out = {
@@ -1121,14 +1251,24 @@ def generate_grounded_response(
                 "external_search": external_stats,
                 "generation_skipped": True,
                 "generation_skip_reason": "No retrieved contexts",
+                "pipeline_states": pipeline_states,
             }
 
-        return out
+        return attach_execution_metrics(out)
 
-    model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+    model = configuration["generation_model"]
     messages = build_prompt(query, contexts, agg, workflow)
 
+    if include_debug:
+        pipeline_states["augmented_prompt"] = messages
+
     generation_error = None
+    generation_start = time.perf_counter()
+
+    execution_metrics["input_tokens"] = None
+    execution_metrics["output_tokens"] = None
+    execution_metrics["total_generation_tokens"] = None
+
     try:
         try:
             resp = client.responses.create(
@@ -1137,6 +1277,11 @@ def generate_grounded_response(
                 text={"format": {"type": "json_object"}},
                 temperature=0,
             )
+            usage = getattr(resp, "usage", None)
+            execution_metrics["input_tokens"] = getattr(usage, "input_tokens", None)
+            execution_metrics["output_tokens"] = getattr(usage, "output_tokens", None)
+            execution_metrics["total_generation_tokens"] = getattr(usage, "total_tokens", None)
+
             raw = resp.output_text.strip()
         except Exception as responses_exc:
             generation_error = f"responses_api: {responses_exc}"
@@ -1146,7 +1291,15 @@ def generate_grounded_response(
                 response_format={"type": "json_object"},
                 temperature=0,
             )
+            usage = getattr(chat_resp, "usage", None)
+            execution_metrics["input_tokens"] = getattr(usage, "prompt_tokens", None)
+            execution_metrics["output_tokens"] = getattr(usage, "completion_tokens", None)
+            execution_metrics["total_generation_tokens"] = getattr(usage, "total_tokens", None)
+
             raw = (chat_resp.choices[0].message.content or "").strip()
+
+        if include_debug:
+            pipeline_states["raw_model_response"] = raw
 
         cleaned = _extract_json_object(raw)
         out = json.loads(cleaned)
@@ -1159,6 +1312,10 @@ def generate_grounded_response(
             agg=agg,
             include_debug=include_debug,
         )
+
+    execution_metrics["generation_seconds"] = round(
+        time.perf_counter() - generation_start, 6
+    )
 
     if include_debug and "debug" not in out:
         out["debug"] = {
@@ -1174,10 +1331,13 @@ def generate_grounded_response(
         if generation_error:
             out["debug"]["generation_error"] = generation_error
 
+    if include_debug:
+        out.setdefault("debug", {})["pipeline_states"] = pipeline_states
+
     if wants_attack_vectors(query) and not wants_risk_categorization(query):
         out.pop("risk_categories", None)
 
     out = _sanitize_generated_output(out, contexts)
     out["retrieval_sources"] = _retrieval_sources(contexts)
 
-    return out
+    return attach_execution_metrics(out)
