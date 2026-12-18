@@ -9,6 +9,14 @@ from tqdm import tqdm
 from openai import OpenAI
 from pinecone import Pinecone, ServerlessSpec
 
+# Make shared repository modules available during direct script execution.
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from control_families import detect_controls
 from metadata_utils import (
     validate_metadata_size,
