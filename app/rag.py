@@ -428,12 +428,36 @@ def _web_chunk_id(url: str, chunk_index: int, text: str) -> str:
     return f"web_{digest}_{chunk_index:03d}"
 
 
-def external_search(query: str, max_results: Optional[int] = None) -> List[Dict[str, str]]:
+def external_search(
+    query: str,
+    max_results: Optional[int] = None,
+    execution_status: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, str]]:
+
+    status = execution_status if execution_status is not None else {}
+
+    status.update({
+        "search_status": "started",
+        "search_requests": 0,
+        "documents_found": 0,
+        "search_query": None,
+        "search_error_type": None,
+    })
+
     if not _env_bool("ENABLE_SERPAPI_SEARCH", True):
+        status["search_status"] = "disabled"
         return []
 
     serpapi_key = _env_optional("SERPAPI_API_KEY", "SERPAPI_KEY")
-    if not serpapi_key or GoogleSearch is None:
+
+    if not serpapi_key:
+        status["search_status"] = "failed"
+        status["search_error_type"] = "MissingAPIKey"
+        return []
+
+    if GoogleSearch is None:
+        status["search_status"] = "failed"
+        status["search_error_type"] = "MissingSearchLibrary"
         return []
 
     limit = max_results or _env_int("SERPAPI_MAX_RESULTS", WEB_SEARCH_RESULTS_DEFAULT)
@@ -451,14 +475,37 @@ def external_search(query: str, max_results: Optional[int] = None) -> List[Dict[
         "gl": "us",
     }
 
+    status["search_query"] = search_query
+
     try:
-        result = GoogleSearch(params).get_dict()
-    except Exception:
+        search = GoogleSearch(params)
+        status["search_requests"] += 1
+        result = search.get_dict()
+    except Exception as exc:
+        status["search_status"] = "failed"
+        status["search_error_type"] = type(exc).__name__
+        return []
+
+    if not isinstance(result, dict):
+        status["search_status"] = "failed"
+        status["search_error_type"] = "InvalidSearchResponse"
+        return []
+
+    if result.get("error"):
+        status["search_status"] = "failed"
+        status["search_error_type"] = "SerpAPIError"
+        return []
+
+    organic_results = result.get("organic_results") or []
+
+    if not isinstance(organic_results, list):
+        status["search_status"] = "failed"
+        status["search_error_type"] = "InvalidOrganicResults"
         return []
 
     docs: List[Dict[str, str]] = []
     seen_urls = set()
-    for item in result.get("organic_results", [])[:limit]:
+    for item in organic_results[:limit]:
         url = item.get("link") or ""
         if not url or url in seen_urls:
             continue
@@ -468,10 +515,26 @@ def external_search(query: str, max_results: Optional[int] = None) -> List[Dict[
             "url": url,
             "content": item.get("snippet") or "",
         })
+    status["documents_found"] = len(docs)
+    status["search_status"] = "success" if docs else "no_results"
+
     return docs
 
 
-def fetch_full_text(url: str) -> str:
+def fetch_full_text(
+    url: str,
+    execution_status: Optional[Dict[str, Any]] = None,
+) -> str:
+
+    status = execution_status if execution_status is not None else {}
+
+    status.update({
+        "source_url": url,
+        "fetch_status": "started",
+        "fetch_error_type": None,
+        "fetched_chars": 0,
+    })
+
     try:
         import requests
         from bs4 import BeautifulSoup
@@ -503,26 +566,59 @@ def fetch_full_text(url: str) -> str:
                 candidates.append(text)
 
         if candidates:
-            return max(candidates, key=len)[:WEB_MAX_DOC_CHARS]
+            content = max(candidates, key=len)[:WEB_MAX_DOC_CHARS]
+        else:
+            fallback = "\n".join(
+                p.get_text(" ", strip=True)
+                for p in soup.find_all("p")
+            )
+            content = fallback[:WEB_MAX_DOC_CHARS]
 
-        fallback = "\n".join(p.get_text(" ", strip=True) for p in soup.find_all("p"))
-        return fallback[:WEB_MAX_DOC_CHARS]
-    except Exception:
+        status["fetched_chars"] = len(content)
+        status["fetch_status"] = "success" if content.strip() else "empty"
+
+        return content
+
+    except Exception as exc:
+        status["fetch_status"] = "failed"
+        status["fetch_error_type"] = type(exc).__name__
         return ""
 
 
-def _web_docs_to_contexts(docs: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+def _web_docs_to_contexts(
+    docs: List[Dict[str, str]],
+    document_integrity: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
     contexts: List[Dict[str, Any]] = []
     retrieved_at = datetime.date.today().isoformat()
 
-    for doc in docs:
+    for doc_index, doc in enumerate(docs):
+        status = (
+            document_integrity[doc_index]
+            if document_integrity is not None
+            else {}
+        )
+
+        status.update({
+            "preparation_status": "started",
+            "preparation_rejection_reason": None,
+            "prepared_content_chars": 0,
+            "chunks_created": 0,
+        })
+
         url = doc.get("url", "")
         title = doc.get("title") or "External source"
         content = (doc.get("content") or "").strip()
         if len(content) < WEB_MIN_CONTENT_CHARS:
             content = f"{title}\n\n{content}".strip()
+        status["prepared_content_chars"] = len(content)
+
         if len(content) < WEB_MIN_CONTENT_CHARS:
+            status["preparation_status"] = "rejected"
+            status["preparation_rejection_reason"] = "InsufficientContent"
             continue
+
+        initial_chunk_count = len(contexts)
 
         org = _infer_external_org(title, url)
         for idx, chunk in enumerate(_chunk_text(content)):
@@ -549,6 +645,14 @@ def _web_docs_to_contexts(docs: List[Dict[str, str]]) -> List[Dict[str, Any]]:
                 "retrieved_at": retrieved_at,
                 "is_external": True,
             })
+
+        status["chunks_created"] = len(contexts) - initial_chunk_count
+
+        if status["chunks_created"] > 0:
+            status["preparation_status"] = "accepted"
+        else:
+            status["preparation_status"] = "rejected"
+            status["preparation_rejection_reason"] = "NoChunksCreated"
 
     return contexts
 
@@ -581,8 +685,24 @@ def save_external_contexts_to_pinecone(
     client: OpenAI,
     index: Any,
     namespace: str = "",
+    execution_status: Optional[Dict[str, Any]] = None,
 ) -> int:
+
+    status = execution_status if execution_status is not None else {}
+
+    status.update({
+        "persistence_status": "started",
+        "contexts_to_persist": len(contexts),
+        "embeddings_created": 0,
+        "vectors_prepared": 0,
+        "upsert_batches_attempted": 0,
+        "upsert_batches_failed": 0,
+        "vectors_upserted": 0,
+        "errors": [],
+    })
+
     if not contexts:
+        status["persistence_status"] = "not_required"
         return 0
 
     embed_model = os.getenv("OPENAI_EMBED_MODEL", EMBED_MODEL_DEFAULT)
@@ -593,8 +713,15 @@ def save_external_contexts_to_pinecone(
 
     try:
         embeddings = embed_texts(client, texts, embed_model)
-    except Exception:
+    except Exception as exc:
+        status["persistence_status"] = "failed"
+        status["errors"].append({
+            "stage": "embedding",
+            "error_type": type(exc).__name__,
+        })
         return 0
+
+    status["embeddings_created"] = len(embeddings)
 
     vectors = []
     for context, embedding in zip(contexts, embeddings):
@@ -607,40 +734,106 @@ def save_external_contexts_to_pinecone(
             "metadata": _pinecone_metadata_from_context(context),
         })
 
+    status["vectors_prepared"] = len(vectors)
+
     upserted_total = 0
     batch_size = 100
     for i in range(0, len(vectors), batch_size):
         batch = vectors[i:i + batch_size]
+        status["upsert_batches_attempted"] += 1
+
         try:
             response = index.upsert(vectors=batch, namespace=namespace)
-        except Exception:
+        except Exception as exc:
+            status["upsert_batches_failed"] += 1
+            status["errors"].append({
+                "stage": "upsert",
+                "error_type": type(exc).__name__,
+                "batch_start": i,
+                "batch_size": len(batch),
+            })
             continue
         if isinstance(response, dict):
             upserted_total += int(response.get("upserted_count", 0))
         else:
             upserted_total += int(getattr(response, "upserted_count", 0) or 0)
 
+    status["vectors_upserted"] = upserted_total
+
+    if upserted_total == len(contexts):
+        status["persistence_status"] = "success"
+    elif upserted_total > 0:
+        status["persistence_status"] = "partial_success"
+    else:
+        status["persistence_status"] = "failed"
+
     return upserted_total
 
 
 def refresh_external_contexts(query: str, client: OpenAI) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    docs = external_search(query)
+    search_integrity: Dict[str, Any] = {}
+    docs = external_search(query, execution_status=search_integrity)
+
+    document_integrity: List[Dict[str, Any]] = []
+
     for doc in docs:
-        full_text = fetch_full_text(doc.get("url", ""))
+        acquisition_status: Dict[str, Any] = {}
+
+        full_text = fetch_full_text(
+            doc.get("url", ""),
+            execution_status=acquisition_status,
+        )
+
         if full_text:
             doc["content"] = full_text
+            acquisition_status["content_origin"] = "website_text"
+        else:
+            acquisition_status["content_origin"] = (
+                "search_snippet" if doc.get("content") else "none"
+            )
 
-    contexts = _web_docs_to_contexts(docs)
+        acquisition_status["content_chars"] = len(
+            doc.get("content") or ""
+        )
+
+        document_integrity.append(acquisition_status)
+
+    contexts = _web_docs_to_contexts(
+        docs,
+        document_integrity=document_integrity,
+    )
+
     stats: Dict[str, Any] = {
         "serpapi_docs": len(docs),
         "external_chunks": len(contexts),
         "pinecone_upserted": 0,
+        "search_integrity": search_integrity,
+        "document_integrity": document_integrity,
     }
 
-    if not contexts:
+    persistence_enabled = _env_bool(
+        "EXTERNAL_PERSISTENCE_ENABLED", False
+    )
+
+    persistence_integrity: Dict[str, Any] = {
+        "persistence_status": "pending",
+        "contexts_to_persist": len(contexts) if persistence_enabled else 0,
+        "embeddings_created": 0,
+        "vectors_prepared": 0,
+        "upsert_batches_attempted": 0,
+        "upsert_batches_failed": 0,
+        "vectors_upserted": 0,
+        "errors": [],
+    }
+
+    stats["persistence_integrity"] = persistence_integrity
+
+    if not persistence_enabled:
+        persistence_integrity["persistence_status"] = "disabled"
         return contexts, stats
 
-    if not _env_bool("EXTERNAL_PERSISTENCE_ENABLED", False):
+    if not contexts:
+        persistence_integrity["persistence_status"] = "not_required"
         return contexts, stats
 
     try:
@@ -652,9 +845,17 @@ def refresh_external_contexts(query: str, client: OpenAI) -> Tuple[List[Dict[str
             client=client,
             index=index,
             namespace=namespace,
+            execution_status=persistence_integrity,
         )
-    except Exception:
-        stats["pinecone_upserted"] = 0
+    except Exception as exc:
+        persistence_integrity["persistence_status"] = "failed"
+        persistence_integrity["errors"].append({
+            "stage": "persistence",
+            "error_type": type(exc).__name__,
+        })
+        stats["pinecone_upserted"] = persistence_integrity[
+            "vectors_upserted"
+        ]
 
     return contexts, stats
 
@@ -1157,7 +1358,25 @@ def generate_grounded_response(
             "fallback_enabled": configuration["internal_retrieval_fallback_enabled"],
             "fallback_activated": False,
             "error_type": None,
-        }
+        },
+        "external_retrieval": {
+            "status": "pending" if external_enabled else "disabled",
+            "search_status": "not_started" if external_enabled else "disabled",
+            "search_requests": 0,
+            "documents_found": 0,
+            "full_text_acquired": 0,
+            "snippet_fallbacks": 0,
+            "document_fetch_failures": 0,
+            "documents_rejected": 0,
+            "contexts_created": 0,
+            "persistence_status": "not_started" if configuration[
+                "external_persistence_enabled"
+            ] and external_enabled else "disabled",
+            "search_integrity": {},
+            "document_integrity": [],
+            "persistence_integrity": {},
+            "errors": [],
+        },
     }
 
     def attach_execution_metrics(out):
@@ -1194,6 +1413,14 @@ def generate_grounded_response(
     try:
         client = OpenAI(api_key=_env("OPENAI_API_KEY"))
     except RuntimeError:
+        if external_enabled:
+            external_integrity = execution_integrity["external_retrieval"]
+            external_integrity["status"] = "failed"
+            external_integrity["errors"].append({
+                "stage": "client_initialization",
+                "error_type": "RuntimeError",
+            })
+
         agg = aggregate_contexts(contexts)
         out = _build_local_grounded_response(
             query=query,
@@ -1214,6 +1441,79 @@ def generate_grounded_response(
     if external_enabled:
         external_start = time.perf_counter()
         external_contexts, external_stats = refresh_external_contexts(query, client)
+
+        external_integrity = execution_integrity["external_retrieval"]
+        search_integrity = external_stats["search_integrity"]
+        document_integrity = external_stats["document_integrity"]
+        persistence_integrity = external_stats["persistence_integrity"]
+
+        external_integrity.update({
+            "search_status": search_integrity["search_status"],
+            "search_requests": search_integrity["search_requests"],
+            "documents_found": search_integrity["documents_found"],
+            "full_text_acquired": sum(
+                d["content_origin"] == "website_text"
+                for d in document_integrity
+            ),
+            "snippet_fallbacks": sum(
+                d["content_origin"] == "search_snippet"
+                for d in document_integrity
+            ),
+            "document_fetch_failures": sum(
+                d["fetch_status"] == "failed"
+                for d in document_integrity
+            ),
+            "documents_rejected": sum(
+                d["preparation_status"] == "rejected"
+                for d in document_integrity
+            ),
+            "contexts_created": len(external_contexts),
+            "persistence_status": persistence_integrity["persistence_status"],
+            "search_integrity": search_integrity,
+            "document_integrity": document_integrity,
+            "persistence_integrity": persistence_integrity,
+        })
+
+        if search_integrity["search_error_type"]:
+            external_integrity["errors"].append({
+                "stage": "search",
+                "error_type": search_integrity["search_error_type"],
+            })
+
+        for document in document_integrity:
+            if document["fetch_error_type"]:
+                external_integrity["errors"].append({
+                    "stage": "document_acquisition",
+                    "source_url": document["source_url"],
+                    "error_type": document["fetch_error_type"],
+                })
+
+        external_integrity["errors"].extend(
+            persistence_integrity["errors"]
+        )
+
+        search_status = external_integrity["search_status"]
+
+        if search_status in ("disabled", "failed", "no_results"):
+            external_integrity["status"] = search_status
+        elif not external_contexts:
+            external_integrity["status"] = "no_usable_content"
+        elif (
+            external_integrity["snippet_fallbacks"]
+            or external_integrity["document_fetch_failures"]
+            or external_integrity["documents_rejected"]
+            or external_integrity["persistence_status"] in (
+                "failed", "partial_success"
+            )
+            or any(
+                d["fetch_status"] != "success"
+                for d in document_integrity
+            )
+        ):
+            external_integrity["status"] = "partial_success"
+        else:
+            external_integrity["status"] = "success"
+
         execution_metrics["external_retrieval_seconds"] = round(
             time.perf_counter() - external_start, 6
         )
