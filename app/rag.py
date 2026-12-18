@@ -1317,6 +1317,84 @@ def select_prompt_contexts(contexts, model, token_budget):
     return included, report
 
 
+def assess_prompt_capacity(
+    messages,
+    model,
+    total_token_budget,
+    max_output_tokens,
+):
+    """Estimate model request capacity requirements."""
+
+    if total_token_budget <= 0:
+        raise ValueError("Total token budget must be positive")
+
+    if max_output_tokens <= 0:
+        raise ValueError("Maximum output tokens must be positive")
+
+    if max_output_tokens >= total_token_budget:
+        raise ValueError(
+            "Output token budget must be smaller than total budget"
+        )
+
+    try:
+        encoding = tiktoken.encoding_for_model(model)
+    except KeyError as exc:
+        raise ValueError(
+            f"No recognized tokenizer for generation model: {model}"
+        ) from exc
+
+    def count_tokens(value):
+        return len(encoding.encode(
+            value,
+            disallowed_special=(),
+        ))
+
+    content_tokens = sum(
+        count_tokens(message["content"])
+        for message in messages
+    )
+
+    role_tokens = sum(
+        count_tokens(message["role"])
+        for message in messages
+    )
+
+    # Conservative allowance for API message framing.
+    framing_allowance = 128 + 16 * len(messages)
+
+    estimated_input_tokens = (
+        content_tokens
+        + role_tokens
+        + framing_allowance
+    )
+
+    estimated_total_tokens = (
+        estimated_input_tokens + max_output_tokens
+    )
+
+    remaining_tokens = (
+        total_token_budget - estimated_total_tokens
+    )
+
+    return {
+        "status": (
+            "within_budget"
+            if remaining_tokens >= 0
+            else "budget_exceeded"
+        ),
+        "tokenizer": encoding.name,
+        "content_tokens": content_tokens,
+        "role_tokens": role_tokens,
+        "framing_allowance": framing_allowance,
+        "estimated_input_tokens": estimated_input_tokens,
+        "reserved_output_tokens": max_output_tokens,
+        "estimated_total_tokens": estimated_total_tokens,
+        "total_token_budget": total_token_budget,
+        "remaining_tokens": remaining_tokens,
+        "within_budget": remaining_tokens >= 0,
+    }
+
+
 def build_prompt(query, contexts, agg, workflow):
 
     ctx = [format_prompt_context(c) for c in contexts]
@@ -1460,7 +1538,15 @@ def generate_grounded_response(
         "embedding_model": os.getenv("OPENAI_EMBED_MODEL", EMBED_MODEL_DEFAULT),
         "top_k": top_k,
         "min_score": 0.65,
-        "temperature": 0,
+        "temperature": float(
+            os.getenv("GENERATION_TEMPERATURE", "0")
+        ),
+        "generation_total_token_budget": int(
+            os.getenv("GENERATION_TOTAL_TOKEN_BUDGET", "32768")
+        ),
+        "generation_max_output_tokens": int(
+            os.getenv("GENERATION_MAX_OUTPUT_TOKENS", "4096")
+        ),
         "prompt_context_token_budget": int(
             os.getenv("PROMPT_CONTEXT_TOKEN_BUDGET", "16000")
         ),
@@ -1477,6 +1563,31 @@ def generate_grounded_response(
         "external_retrieval_enabled": external_enabled,
         "external_persistence_enabled": _env_bool("EXTERNAL_PERSISTENCE_ENABLED", False),
     }
+
+    if not 0 <= configuration["temperature"] <= 2:
+        raise ValueError(
+            "Generation temperature must be between 0 and 2"
+        )
+
+    if configuration["generation_max_output_tokens"] <= 0:
+        raise ValueError(
+            "Maximum output tokens must be positive"
+        )
+
+    if configuration["prompt_context_token_budget"] <= 0:
+        raise ValueError(
+            "Context token budget must be positive"
+        )
+
+    if (
+        configuration["prompt_context_token_budget"]
+        + configuration["generation_max_output_tokens"]
+        >= configuration["generation_total_token_budget"]
+    ):
+        raise ValueError(
+            "Context and output budgets must leave capacity "
+            "for prompt instructions and message framing"
+        )
 
     execution_integrity = {
         "internal_retrieval": {
@@ -1527,6 +1638,10 @@ def generate_grounded_response(
     execution_integrity["generation"] = generation_integrity
     execution_integrity["context_selection"] = {
         "status": "pending",
+    }
+
+    execution_integrity["prompt_capacity"] = {
+        "status": "not_assessed",
     }
 
     def apply_context_budget(retrieved):
@@ -1792,6 +1907,50 @@ def generate_grounded_response(
     if include_debug:
         pipeline_states["augmented_prompt"] = messages
 
+    capacity = assess_prompt_capacity(
+        messages,
+        model,
+        configuration["generation_total_token_budget"],
+        configuration["generation_max_output_tokens"],
+    )
+
+    execution_integrity["prompt_capacity"] = capacity
+
+    if not capacity["within_budget"]:
+        generation_integrity["status"] = "rejected"
+        generation_integrity["skip_reason"] = (
+            "Augmented prompt exceeds configured capacity"
+        )
+
+        out = {
+            "EXECUTION_REJECTED": True,
+            "error_code": "PROMPT_CAPACITY_EXCEEDED",
+            "error_message": (
+                "The augmented prompt and reserved output "
+                "exceed the configured generation token budget."
+            ),
+            "sources": [],
+            "used_chunk_ids": [],
+            "retrieval_sources": _retrieval_sources(
+                retrieved_contexts
+            ),
+        }
+
+        if include_debug:
+            out["debug"] = {
+                "workflow": workflow,
+                "num_contexts": len(contexts),
+                "control_families": agg,
+                "external_search": external_stats,
+                "generation_skipped": True,
+                "generation_skip_reason": generation_integrity[
+                    "skip_reason"
+                ],
+                "pipeline_states": pipeline_states,
+            }
+
+        return attach_execution_metrics(out)
+
     generation_error = None
     generation_start = time.perf_counter()
 
@@ -1810,7 +1969,10 @@ def generate_grounded_response(
                 model=model,
                 input=messages,
                 text={"format": {"type": "json_object"}},
-                temperature=0,
+                temperature=configuration["temperature"],
+                max_output_tokens=configuration[
+                    "generation_max_output_tokens"
+                ],
             )
             usage = getattr(resp, "usage", None)
             execution_metrics["input_tokens"] = getattr(usage, "input_tokens", None)
@@ -1840,7 +2002,10 @@ def generate_grounded_response(
                 model=model,
                 messages=messages,
                 response_format={"type": "json_object"},
-                temperature=0,
+                temperature=configuration["temperature"],
+                max_completion_tokens=configuration[
+                    "generation_max_output_tokens"
+                ],
             )
             usage = getattr(chat_resp, "usage", None)
             execution_metrics["input_tokens"] = getattr(usage, "prompt_tokens", None)
