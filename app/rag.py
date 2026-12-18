@@ -1343,6 +1343,12 @@ def generate_grounded_response(
         "top_k": top_k,
         "min_score": 0.65,
         "temperature": 0,
+        "generation_api_fallback_enabled": _env_bool(
+            "GENERATION_API_FALLBACK_ENABLED", True
+        ),
+        "generation_local_fallback_enabled": _env_bool(
+            "GENERATION_LOCAL_FALLBACK_ENABLED", True
+        ),
         "internal_retrieval_enabled": internal_enabled,
         "internal_retrieval_fallback_enabled": _env_bool(
             "INTERNAL_RETRIEVAL_FALLBACK_ENABLED", True
@@ -1378,6 +1384,26 @@ def generate_grounded_response(
             "errors": [],
         },
     }
+
+    generation_integrity = {
+        "status": "pending",
+        "mechanism": None,
+        "api_fallback_enabled": configuration[
+            "generation_api_fallback_enabled"
+        ],
+        "local_fallback_enabled": configuration[
+            "generation_local_fallback_enabled"
+        ],
+        "api_fallback_activated": False,
+        "local_fallback_activated": False,
+        "responses_api_attempts": 0,
+        "chat_completions_attempts": 0,
+        "valid_json_object": None,
+        "skip_reason": None,
+        "errors": [],
+    }
+
+    execution_integrity["generation"] = generation_integrity
 
     def attach_execution_metrics(out):
         if include_debug:
@@ -1421,14 +1447,50 @@ def generate_grounded_response(
                 "error_type": "RuntimeError",
             })
 
+        generation_integrity["errors"].append({
+            "stage": "client_initialization",
+            "error_type": "RuntimeError",
+        })
+
         agg = aggregate_contexts(contexts)
-        out = _build_local_grounded_response(
-            query=query,
-            contexts=contexts,
-            workflow=workflow,
-            agg=agg,
-            include_debug=include_debug,
-        )
+
+        if not contexts:
+            generation_integrity["status"] = "skipped"
+            generation_integrity["skip_reason"] = "No retrieved contexts"
+
+            out = {
+                "INSUFFICIENT_CONTEXT": True,
+                "clarifying_question": "Please provide relevant documents or clarify the scope of your question.",
+                "sources": [],
+                "used_chunk_ids": [],
+            }
+
+        elif not generation_integrity["local_fallback_enabled"]:
+            generation_integrity["status"] = "failed"
+            raise RuntimeError(
+                "Generation client initialization failed; local fallback disabled"
+            )
+
+        else:
+            generation_integrity["local_fallback_activated"] = True
+            generation_integrity["mechanism"] = "local_grounded_response"
+
+            local_start = time.perf_counter()
+
+            out = _build_local_grounded_response(
+                query=query,
+                contexts=contexts,
+                workflow=workflow,
+                agg=agg,
+                include_debug=include_debug,
+            )
+
+            execution_metrics["generation_seconds"] = round(
+                time.perf_counter() - local_start, 6
+            )
+
+            generation_integrity["status"] = "fallback_success"
+
         out = _sanitize_generated_output(out, contexts)
         out["retrieval_sources"] = _retrieval_sources(contexts)
 
@@ -1535,6 +1597,9 @@ def generate_grounded_response(
         pipeline_states["combined_contexts"] = contexts
 
     if not contexts:
+        generation_integrity["status"] = "skipped"
+        generation_integrity["skip_reason"] = "No retrieved contexts"
+
         out = {
             "INSUFFICIENT_CONTEXT": True,
             "clarifying_question": "Please provide relevant documents or clarify the scope of your question.",
@@ -1569,8 +1634,13 @@ def generate_grounded_response(
     execution_metrics["output_tokens"] = None
     execution_metrics["total_generation_tokens"] = None
 
+    generation_stage = "responses_api"
+
     try:
         try:
+            generation_integrity["mechanism"] = "responses_api"
+            generation_integrity["responses_api_attempts"] += 1
+
             resp = client.responses.create(
                 model=model,
                 input=messages,
@@ -1584,7 +1654,23 @@ def generate_grounded_response(
 
             raw = resp.output_text.strip()
         except Exception as responses_exc:
-            generation_error = f"responses_api: {responses_exc}"
+            generation_error = (
+                f"responses_api: {type(responses_exc).__name__}"
+            )
+
+            generation_integrity["errors"].append({
+                "stage": "responses_api",
+                "error_type": type(responses_exc).__name__,
+            })
+
+            if not generation_integrity["api_fallback_enabled"]:
+                raise
+
+            generation_stage = "chat_completions_api"
+            generation_integrity["api_fallback_activated"] = True
+            generation_integrity["mechanism"] = "chat_completions_api"
+            generation_integrity["chat_completions_attempts"] += 1
+
             chat_resp = client.chat.completions.create(
                 model=model,
                 messages=messages,
@@ -1601,17 +1687,68 @@ def generate_grounded_response(
         if include_debug:
             pipeline_states["raw_model_response"] = raw
 
+        generation_stage = "response_parsing"
+        generation_integrity["valid_json_object"] = False
+
         cleaned = _extract_json_object(raw)
         out = json.loads(cleaned)
-    except Exception as exc:
-        generation_error = f"{generation_error}; fallback: {exc}" if generation_error else str(exc)
-        out = _build_local_grounded_response(
-            query=query,
-            contexts=contexts,
-            workflow=workflow,
-            agg=agg,
-            include_debug=include_debug,
+
+        if not isinstance(out, dict):
+            raise ValueError("Generated response is not a JSON object")
+
+        generation_integrity["valid_json_object"] = True
+        generation_integrity["status"] = (
+            "fallback_success"
+            if generation_integrity["api_fallback_activated"]
+            else "success"
         )
+
+    except Exception as exc:
+        error_record = {
+            "stage": generation_stage,
+            "error_type": type(exc).__name__,
+        }
+
+        if error_record not in generation_integrity["errors"]:
+            generation_integrity["errors"].append(error_record)
+
+        error_label = f"{generation_stage}: {type(exc).__name__}"
+
+        generation_error = (
+            f"{generation_error}; {error_label}"
+            if generation_error and generation_error != error_label
+            else error_label
+        )
+
+        if not generation_integrity["local_fallback_enabled"]:
+            generation_integrity["status"] = "failed"
+            raise RuntimeError(
+                f"Generation failed at {generation_stage} "
+                f"({type(exc).__name__}); local fallback disabled"
+            ) from exc
+
+        generation_integrity["local_fallback_activated"] = True
+        generation_integrity["mechanism"] = "local_grounded_response"
+
+        try:
+            out = _build_local_grounded_response(
+                query=query,
+                contexts=contexts,
+                workflow=workflow,
+                agg=agg,
+                include_debug=include_debug,
+            )
+        except Exception as local_exc:
+            generation_integrity["status"] = "failed"
+            generation_integrity["errors"].append({
+                "stage": "local_grounded_response",
+                "error_type": type(local_exc).__name__,
+            })
+            raise RuntimeError(
+                "Local generation fallback failed"
+            ) from local_exc
+
+        generation_integrity["status"] = "fallback_success"
 
     execution_metrics["generation_seconds"] = round(
         time.perf_counter() - generation_start, 6
