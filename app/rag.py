@@ -639,6 +639,9 @@ def refresh_external_contexts(query: str, client: OpenAI) -> Tuple[List[Dict[str
     if not contexts:
         return contexts, stats
 
+    if not _env_bool("EXTERNAL_PERSISTENCE_ENABLED", False):
+        return contexts, stats
+
     try:
         pc = Pinecone(api_key=_env("PINECONE_API_KEY"))
         index = pc.Index(_env("PINECONE_INDEX"))
@@ -1068,7 +1071,10 @@ def generate_grounded_response(
 
     workflow = wants_workflow_output(query)
 
-    contexts = retrieve(query, top_k=top_k)
+    internal_enabled = _env_bool("INTERNAL_RETRIEVAL_ENABLED", True)
+    external_enabled = _env_bool("EXTERNAL_RETRIEVAL_ENABLED", True)
+
+    contexts = retrieve(query, top_k=top_k) if internal_enabled else []
 
     try:
         client = OpenAI(api_key=_env("OPENAI_API_KEY"))
@@ -1085,10 +1091,39 @@ def generate_grounded_response(
         out["retrieval_sources"] = _retrieval_sources(contexts)
         return out
 
-    external_contexts, external_stats = refresh_external_contexts(query, client)
+    if external_enabled:
+        external_contexts, external_stats = refresh_external_contexts(query, client)
+    else:
+        external_contexts = []
+        external_stats = {
+            "serpapi_docs": 0,
+            "external_chunks": 0,
+            "pinecone_upserted": 0,
+        }
     combined_limit = max(top_k + len(external_contexts), top_k)
     contexts = _dedupe_contexts(contexts + external_contexts, limit=combined_limit)
     agg = aggregate_contexts(contexts)
+
+    if not contexts:
+        out = {
+            "INSUFFICIENT_CONTEXT": True,
+            "clarifying_question": "Please provide relevant documents or clarify the scope of your question.",
+            "sources": [],
+            "used_chunk_ids": [],
+            "retrieval_sources": [],
+        }
+
+        if include_debug:
+            out["debug"] = {
+                "workflow": workflow,
+                "num_contexts": 0,
+                "control_families": agg,
+                "external_search": external_stats,
+                "generation_skipped": True,
+                "generation_skip_reason": "No retrieved contexts",
+            }
+
+        return out
 
     model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
     messages = build_prompt(query, contexts, agg, workflow)
