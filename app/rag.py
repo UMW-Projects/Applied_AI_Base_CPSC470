@@ -14,6 +14,10 @@ from openai import OpenAI
 from pinecone import Pinecone
 
 from control_families import detect_controls
+from metadata_utils import (
+    validate_metadata_size,
+    iter_upsert_batches,
+)
 
 try:
     from serpapi import GoogleSearch
@@ -56,7 +60,6 @@ WEB_MIN_CONTENT_CHARS = 160
 WEB_CHUNK_SIZE = 2000
 WEB_CHUNK_OVERLAP = 200
 WEB_MAX_DOC_CHARS = 12000
-WEB_METADATA_TEXT_CHARS = 4000
 
 
 # =========================================================
@@ -671,12 +674,13 @@ def _pinecone_metadata_from_context(context: Dict[str, Any]) -> Dict[str, Any]:
         "sector": str(context.get("sector") or "Telecommunications"),
         "page_number": int(context.get("page_number") or 0),
         "chunk_index": int(context.get("chunk_index") or 0),
-        "text": str(context.get("text") or "")[:WEB_METADATA_TEXT_CHARS],
+        "text": str(context.get("text") or ""),
         "controls": [str(c) for c in (context.get("controls") or [])],
         "source_url": str(context.get("source_url") or context.get("source_file") or ""),
         "retrieved_at": str(context.get("retrieved_at") or datetime.date.today().isoformat()),
         "is_external": bool(context.get("is_external", True)),
     }
+    validate_metadata_size(metadata)
     return metadata
 
 
@@ -705,6 +709,23 @@ def save_external_contexts_to_pinecone(
         status["persistence_status"] = "not_required"
         return 0
 
+    # Validate metadata before requesting embeddings.
+    prepared_metadata = []
+
+    for context in contexts:
+        try:
+            metadata = _pinecone_metadata_from_context(context)
+        except Exception as exc:
+            status["persistence_status"] = "failed"
+            status["errors"].append({
+                "stage": "metadata_validation",
+                "error_type": type(exc).__name__,
+                "chunk_id": context.get("chunk_id"),
+            })
+            return 0
+
+        prepared_metadata.append(metadata)
+
     embed_model = os.getenv("OPENAI_EMBED_MODEL", EMBED_MODEL_DEFAULT)
     texts = [
         f"[ORG] {c.get('organization')}\n[DOC] {c.get('document_title')}\n[TYPE] {c.get('document_type')}\n\n{c.get('text')}"
@@ -724,22 +745,39 @@ def save_external_contexts_to_pinecone(
     status["embeddings_created"] = len(embeddings)
 
     vectors = []
-    for context, embedding in zip(contexts, embeddings):
+    for context, embedding, metadata in zip(
+        contexts, embeddings, prepared_metadata
+    ):
         vector_id = str(context.get("id") or context.get("chunk_id"))
         if not vector_id:
             continue
         vectors.append({
             "id": vector_id,
             "values": embedding,
-            "metadata": _pinecone_metadata_from_context(context),
+            "metadata": metadata,
         })
 
     status["vectors_prepared"] = len(vectors)
 
     upserted_total = 0
-    batch_size = 100
-    for i in range(0, len(vectors), batch_size):
-        batch = vectors[i:i + batch_size]
+    try:
+        batches = list(iter_upsert_batches(
+            vectors,
+            namespace=namespace,
+        ))
+    except Exception as exc:
+        status["persistence_status"] = "failed"
+        status["errors"].append({
+            "stage": "batch_preparation",
+            "error_type": type(exc).__name__,
+        })
+        return 0
+
+    batch_start = 0
+
+    for batch in batches:
+        i = batch_start
+        batch_start += len(batch)
         status["upsert_batches_attempted"] += 1
 
         try:

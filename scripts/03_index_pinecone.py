@@ -10,6 +10,10 @@ from openai import OpenAI
 from pinecone import Pinecone, ServerlessSpec
 
 from control_families import detect_controls
+from metadata_utils import (
+    validate_metadata_size,
+    iter_upsert_batches,
+)
 
 load_dotenv()
 
@@ -160,6 +164,32 @@ def format_embedding_text(item: Dict[str, Any]) -> str:
 # =========================================================
 # MAIN INDEXING
 # =========================================================
+def build_chunk_metadata(item):
+    controls, _ = detect_controls(item.get("text", ""))
+
+    metadata = {
+        "chunk_id": item["chunk_id"],
+        "source_file": item["source_file"],
+        "document_title": item["document_title"],
+        "source_family": item["source_family"],
+        "organization": item["organization"],
+        "document_type": item["document_type"],
+        "regulation_family": item.get("regulation_family", ""),
+        "topic": item.get("topic", ""),
+        "sector": item["sector"],
+        "page_number": int(item.get("page_number", 0)),
+        "chunk_index": int(item.get("chunk_index", 0)),
+        "text": item.get("text", ""),
+        "keywords": item.get("keywords", []),
+        "controls": controls,  # 🔥 NEW: control-aware retrieval
+    }
+
+    metadata = clean_metadata(metadata)
+    validate_metadata(metadata)
+    validate_metadata_size(metadata)
+    return metadata
+
+
 def main(chunks_path: str, reset: bool = False, namespace: str = ""):
 
     openai_key = os.getenv("OPENAI_API_KEY")
@@ -186,6 +216,17 @@ def main(chunks_path: str, reset: bool = False, namespace: str = ""):
         raise RuntimeError("No chunks found. Run preprocessing first.")
 
     print(f"Loaded chunks: {len(chunks)}")
+
+    # Validate all metadata before embedding or index reset.
+    prepared_metadata = {}
+
+    for item in chunks:
+        chunk_id = item["chunk_id"]
+        if chunk_id in prepared_metadata:
+            raise ValueError(f"Duplicate chunk ID: {chunk_id}")
+        prepared_metadata[chunk_id] = build_chunk_metadata(item)
+
+    print(f"Validated metadata for {len(prepared_metadata)} chunks.")
 
     # =====================================================
     # Infer embedding dimension
@@ -234,27 +275,7 @@ def main(chunks_path: str, reset: bool = False, namespace: str = ""):
 
         for item, emb in zip(batch_items, embeddings):
 
-            controls, _ = detect_controls(item.get("text", ""))
-
-            metadata = {
-                "chunk_id": item["chunk_id"],
-                "source_file": item["source_file"],
-                "document_title": item["document_title"],
-                "source_family": item["source_family"],
-                "organization": item["organization"],
-                "document_type": item["document_type"],
-                "regulation_family": item.get("regulation_family", ""),
-                "topic": item.get("topic", ""),
-                "sector": item["sector"],
-                "page_number": int(item.get("page_number", 0)),
-                "chunk_index": int(item.get("chunk_index", 0)),
-                "text": item.get("text", "")[:4000],  # prevent oversized payloads
-                "keywords": item.get("keywords", []),
-                "controls": controls,  # 🔥 NEW: control-aware retrieval
-            }
-
-            metadata = clean_metadata(metadata)
-            validate_metadata(metadata)
+            metadata = prepared_metadata[item["chunk_id"]]
 
             source = item.get("source_file", "unknown")
             chunk = item.get("chunk_id", "no_chunk")
@@ -267,11 +288,15 @@ def main(chunks_path: str, reset: bool = False, namespace: str = ""):
                 "metadata": metadata,
             })
 
-        # Upsert
-        index.upsert(
-            vectors=vectors,
-            namespace=pinecone_namespace
-        )
+        # Upsert using count and request-size limits.
+        for upsert_batch in iter_upsert_batches(
+            vectors,
+            namespace=pinecone_namespace,
+        ):
+            index.upsert(
+                vectors=upsert_batch,
+                namespace=pinecone_namespace,
+            )
 
     stats = index.describe_index_stats()
 
