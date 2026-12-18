@@ -4,6 +4,7 @@ import re
 import datetime
 import time
 import hashlib
+import tiktoken
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from collections import defaultdict
@@ -1217,15 +1218,14 @@ def aggregate_contexts(contexts: List[Dict[str, Any]]) -> Dict[str, Any]:
 # =========================================================
 # PROMPT
 # =========================================================
-def build_prompt(query, contexts, agg, workflow):
+def format_prompt_context(c):
+    """Format a complete knowledge chunk for the prompt."""
 
-    ctx = []
-    for c in contexts:
-        txt = (c.get("text") or "")[:800]
-        source_url = c.get("source_url") or ""
-        retrieved_at = c.get("retrieved_at") or ""
+    txt = c.get("text") or ""
+    source_url = c.get("source_url") or ""
+    retrieved_at = c.get("retrieved_at") or ""
 
-        ctx.append(f"""
+    return f"""
 [chunk_id] {c.get("chunk_id")}
 [org] {c.get("organization")}
 [title] {c.get("document_title")}
@@ -1239,7 +1239,87 @@ def build_prompt(query, contexts, agg, workflow):
 [controls] {c.get("controls")}
 
 {txt}
-""")
+"""
+
+
+def select_prompt_contexts(contexts, model, token_budget):
+    """Select complete formatted chunks within a token budget."""
+
+    if token_budget <= 0:
+        raise ValueError("Context token budget must be positive")
+
+    try:
+        encoding = tiktoken.encoding_for_model(model)
+    except KeyError as exc:
+        raise ValueError(
+            f"No recognized tokenizer for generation model: {model}"
+        ) from exc
+
+    def count_tokens(value):
+        return len(encoding.encode(
+            value,
+            disallowed_special=(),
+        ))
+
+    included = []
+    formatted = []
+    included_records = []
+    excluded_records = []
+
+    used_tokens = 0
+
+    for context in contexts:
+        block = format_prompt_context(context)
+        block_tokens = count_tokens(block)
+
+        candidate = chr(10).join(formatted + [block])
+        candidate_tokens = count_tokens(candidate)
+
+        record = {
+            "chunk_id": context.get("chunk_id"),
+            "formatted_tokens": block_tokens,
+        }
+
+        if candidate_tokens > token_budget:
+            record["reason"] = (
+                "chunk_exceeds_total_budget"
+                if block_tokens > token_budget
+                else "insufficient_remaining_budget"
+            )
+
+            record["remaining_tokens"] = (
+                token_budget - used_tokens
+            )
+
+            excluded_records.append(record)
+            continue
+
+        included.append(context)
+        formatted.append(block)
+        included_records.append(record)
+        used_tokens = candidate_tokens
+
+    report = {
+        "tokenizer": encoding.name,
+        "token_budget": token_budget,
+        "retrieved_chunks": len(contexts),
+        "included_chunks": len(included),
+        "excluded_chunks": len(excluded_records),
+        "context_tokens": used_tokens,
+        "remaining_tokens": token_budget - used_tokens,
+        "budget_utilization": round(
+            used_tokens / token_budget, 6
+        ),
+        "included": included_records,
+        "excluded": excluded_records,
+    }
+
+    return included, report
+
+
+def build_prompt(query, contexts, agg, workflow):
+
+    ctx = [format_prompt_context(c) for c in contexts]
 
     system = """
 You are an expert Telecommunications Sector Cybersecurity Assistant specializing in U.S. federal regulatory policy. You help policymakers, regulators, telecommunications providers, and cybersecurity professionals translate evidence from authoritative regulatory documents, cybersecurity guidance, technical literature, and current web sources into evidence-grounded policy analysis.
@@ -1381,6 +1461,9 @@ def generate_grounded_response(
         "top_k": top_k,
         "min_score": 0.65,
         "temperature": 0,
+        "prompt_context_token_budget": int(
+            os.getenv("PROMPT_CONTEXT_TOKEN_BUDGET", "16000")
+        ),
         "generation_api_fallback_enabled": _env_bool(
             "GENERATION_API_FALLBACK_ENABLED", True
         ),
@@ -1442,6 +1525,32 @@ def generate_grounded_response(
     }
 
     execution_integrity["generation"] = generation_integrity
+    execution_integrity["context_selection"] = {
+        "status": "pending",
+    }
+
+    def apply_context_budget(retrieved):
+        selected, report = select_prompt_contexts(
+            retrieved,
+            configuration["generation_model"],
+            configuration["prompt_context_token_budget"],
+        )
+
+        report["status"] = (
+            "no_retrieved_contexts" if not retrieved
+            else "no_contexts_fit" if not selected
+            else "partial_inclusion" if report["excluded_chunks"]
+            else "complete_inclusion"
+        )
+
+        execution_integrity["context_selection"] = report
+
+        if include_debug:
+            pipeline_states["combined_contexts"] = retrieved
+            pipeline_states["selected_contexts"] = selected
+
+        return selected
+
 
     def attach_execution_metrics(out):
         if include_debug:
@@ -1470,6 +1579,7 @@ def generate_grounded_response(
         "internal_contexts": contexts,
         "external_contexts": [],
         "combined_contexts": [],
+        "selected_contexts": [],
         "augmented_prompt": None,
         "raw_model_response": None,
     } if include_debug else None
@@ -1490,11 +1600,17 @@ def generate_grounded_response(
             "error_type": "RuntimeError",
         })
 
+        retrieved_contexts = contexts
+        contexts = apply_context_budget(retrieved_contexts)
         agg = aggregate_contexts(contexts)
 
         if not contexts:
             generation_integrity["status"] = "skipped"
-            generation_integrity["skip_reason"] = "No retrieved contexts"
+            generation_integrity["skip_reason"] = (
+                "No retrieved contexts"
+                if not retrieved_contexts
+                else "No retrieved contexts fit the prompt budget"
+            )
 
             out = {
                 "INSUFFICIENT_CONTEXT": True,
@@ -1530,10 +1646,11 @@ def generate_grounded_response(
             generation_integrity["status"] = "fallback_success"
 
         out = _sanitize_generated_output(out, contexts)
-        out["retrieval_sources"] = _retrieval_sources(contexts)
+        out["retrieval_sources"] = _retrieval_sources(
+            retrieved_contexts
+        )
 
         if include_debug:
-            pipeline_states["combined_contexts"] = contexts
             out.setdefault("debug", {})["pipeline_states"] = pipeline_states
 
         return attach_execution_metrics(out)
@@ -1628,22 +1745,30 @@ def generate_grounded_response(
         pipeline_states["external_contexts"] = external_contexts
 
     combined_limit = max(top_k + len(external_contexts), top_k)
-    contexts = _dedupe_contexts(contexts + external_contexts, limit=combined_limit)
-    agg = aggregate_contexts(contexts)
+    retrieved_contexts = _dedupe_contexts(
+        contexts + external_contexts,
+        limit=combined_limit,
+    )
 
-    if include_debug:
-        pipeline_states["combined_contexts"] = contexts
+    contexts = apply_context_budget(retrieved_contexts)
+    agg = aggregate_contexts(contexts)
 
     if not contexts:
         generation_integrity["status"] = "skipped"
-        generation_integrity["skip_reason"] = "No retrieved contexts"
+        generation_integrity["skip_reason"] = (
+            "No retrieved contexts"
+            if not retrieved_contexts
+            else "No retrieved contexts fit the prompt budget"
+        )
 
         out = {
             "INSUFFICIENT_CONTEXT": True,
             "clarifying_question": "Please provide relevant documents or clarify the scope of your question.",
             "sources": [],
             "used_chunk_ids": [],
-            "retrieval_sources": [],
+            "retrieval_sources": _retrieval_sources(
+                retrieved_contexts
+            ),
         }
 
         if include_debug:
@@ -1653,7 +1778,9 @@ def generate_grounded_response(
                 "control_families": agg,
                 "external_search": external_stats,
                 "generation_skipped": True,
-                "generation_skip_reason": "No retrieved contexts",
+                "generation_skip_reason": generation_integrity[
+                    "skip_reason"
+                ],
                 "pipeline_states": pipeline_states,
             }
 
@@ -1813,6 +1940,8 @@ def generate_grounded_response(
         out.pop("risk_categories", None)
 
     out = _sanitize_generated_output(out, contexts)
-    out["retrieval_sources"] = _retrieval_sources(contexts)
+    out["retrieval_sources"] = _retrieval_sources(
+        retrieved_contexts
+    )
 
     return attach_execution_metrics(out)
