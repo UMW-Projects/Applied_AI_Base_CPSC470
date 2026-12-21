@@ -1,4 +1,5 @@
 import os
+from copy import deepcopy
 import json
 import re
 import datetime
@@ -131,21 +132,34 @@ def _as_dict(obj: Any) -> Dict[str, Any]:
 # =========================================================
 # EMBEDDING
 # =========================================================
-def embed(client: OpenAI, text: str, model: str) -> List[float]:
-    return client.embeddings.create(
-        model=model,
-        input=[text]
-    ).data[0].embedding
+def _record_embedding_usage(status, response):
+    if status is not None:
+        usage = getattr(response, "usage", None)
+        status["embedding_input_tokens"] = getattr(usage, "prompt_tokens", None)
+        status["embedding_total_tokens"] = getattr(usage, "total_tokens", None)
 
 
-def embed_texts(client: OpenAI, texts: List[str], model: str) -> List[List[float]]:
+def embed(client: OpenAI, text: str, model: str,
+          execution_status: Optional[Dict[str, Any]] = None) -> List[float]:
+    if execution_status is not None:
+        execution_status["embedding_requests"] += 1
+        execution_status["embedding_input_tokens"] = None
+        execution_status["embedding_total_tokens"] = None
+    resp = client.embeddings.create(model=model, input=[text])
+    _record_embedding_usage(execution_status, resp)
+    return resp.data[0].embedding
+
+
+def embed_texts(client: OpenAI, texts: List[str], model: str,
+                execution_status: Optional[Dict[str, Any]] = None) -> List[List[float]]:
     if not texts:
         return []
-
-    resp = client.embeddings.create(
-        model=model,
-        input=texts,
-    )
+    if execution_status is not None:
+        execution_status["embedding_requests"] += 1
+        execution_status["embedding_input_tokens"] = None
+        execution_status["embedding_total_tokens"] = None
+    resp = client.embeddings.create(model=model, input=texts)
+    _record_embedding_usage(execution_status, resp)
     return [item.embedding for item in resp.data]
 
 
@@ -535,6 +549,7 @@ def fetch_full_text(
     status.update({
         "source_url": url,
         "fetch_status": "started",
+        "fetch_requests": 0,
         "fetch_error_type": None,
         "fetched_chars": 0,
     })
@@ -550,6 +565,7 @@ def fetch_full_text(
                 "Chrome/124.0 Safari/537.36"
             )
         }
+        status["fetch_requests"] += 1
         resp = requests.get(url, headers=headers, timeout=12)
         resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
@@ -698,6 +714,9 @@ def save_external_contexts_to_pinecone(
     status.update({
         "persistence_status": "started",
         "contexts_to_persist": len(contexts),
+        "embedding_requests": 0,
+        "embedding_input_tokens": 0,
+        "embedding_total_tokens": 0,
         "embeddings_created": 0,
         "vectors_prepared": 0,
         "upsert_batches_attempted": 0,
@@ -734,7 +753,7 @@ def save_external_contexts_to_pinecone(
     ]
 
     try:
-        embeddings = embed_texts(client, texts, embed_model)
+        embeddings = embed_texts(client, texts, embed_model, execution_status=status)
     except Exception as exc:
         status["persistence_status"] = "failed"
         status["errors"].append({
@@ -857,6 +876,9 @@ def refresh_external_contexts(query: str, client: OpenAI) -> Tuple[List[Dict[str
     persistence_integrity: Dict[str, Any] = {
         "persistence_status": "pending",
         "contexts_to_persist": len(contexts) if persistence_enabled else 0,
+        "embedding_requests": 0,
+        "embedding_input_tokens": 0,
+        "embedding_total_tokens": 0,
         "embeddings_created": 0,
         "vectors_prepared": 0,
         "upsert_batches_attempted": 0,
@@ -1008,32 +1030,64 @@ def _normalize_evidence(evidence: Any, index: Dict[str, Dict[str, Any]]) -> List
     return normalized
 
 
-def _sanitize_generated_output(out: Dict[str, Any], contexts: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _citation_snapshot(out: Dict[str, Any]) -> Dict[str, Any]:
+    """Capture citation fields with their original structural paths."""
+    result = {}
+    def visit(value, path):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key in ("debug", "retrieval_sources"):
+                    continue
+                child_path = path + "/" + key.replace("~", "~0").replace("/", "~1")
+                if key in ("sources", "evidence", "used_chunk_ids"):
+                    result[child_path] = deepcopy(child)
+                else:
+                    visit(child, child_path)
+        elif isinstance(value, list):
+            for i, child in enumerate(value):
+                visit(child, path + "/" + str(i))
+    visit(out, "")
+    return result
+
+
+def _sanitize_generated_output(out: Dict[str, Any], contexts: List[Dict[str, Any]],
+                               diagnostics: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if diagnostics is not None:
+        diagnostics["status"] = "started"
+        diagnostics["before_sanitization"] = _citation_snapshot(out)
+        diagnostics["source_insertions"] = []
     index = _context_index(contexts)
     if not index:
+        if diagnostics is not None:
+            diagnostics["status"] = "skipped_no_context"
+            diagnostics["after_sanitization"] = _citation_snapshot(out)
         return out
 
     out["used_chunk_ids"] = _normalize_evidence(out.get("used_chunk_ids", []), index)
     out["sources"] = _normalize_source_list(out.get("sources", []), index)
 
-    for item in out.get("attack_vectors", []) or []:
+    for item_index, item in enumerate(out.get("attack_vectors", []) or []):
         if not isinstance(item, dict):
             continue
         item["evidence"] = _normalize_evidence(item.get("evidence", []), index)
         item["sources"] = _normalize_source_list(item.get("sources", []), index)
         if not item["sources"]:
             item["sources"] = [_source_from_context(index[eid]) for eid in item["evidence"] if eid in index]
+            if diagnostics is not None and item["sources"]:
+                diagnostics["source_insertions"].append({"path": f"/attack_vectors/{item_index}/sources", "reason": "nested_evidence"})
 
-    for category in out.get("risk_categories", []) or []:
+    for category_index, category in enumerate(out.get("risk_categories", []) or []):
         if not isinstance(category, dict):
             continue
-        for risk in category.get("risks", []) or []:
+        for risk_index, risk in enumerate(category.get("risks", []) or []):
             if not isinstance(risk, dict):
                 continue
             risk["evidence"] = _normalize_evidence(risk.get("evidence", []), index)
             risk["sources"] = _normalize_source_list(risk.get("sources", []), index)
             if not risk["sources"]:
                 risk["sources"] = [_source_from_context(index[eid]) for eid in risk["evidence"] if eid in index]
+                if diagnostics is not None and risk["sources"]:
+                    diagnostics["source_insertions"].append({"path": f"/risk_categories/{category_index}/risks/{risk_index}/sources", "reason": "nested_evidence"})
 
     for key in ["key_requirements", "policy_recommendations"]:
         for item in out.get(key, []) or []:
@@ -1042,6 +1096,7 @@ def _sanitize_generated_output(out: Dict[str, Any], contexts: List[Dict[str, Any
 
     if not out["sources"]:
         candidate_ids = out.get("used_chunk_ids", [])
+        insertion_reason = "used_chunk_ids" if candidate_ids else "nested_evidence"
         if not candidate_ids:
             for item in out.get("attack_vectors", []) or []:
                 if isinstance(item, dict):
@@ -1052,10 +1107,17 @@ def _sanitize_generated_output(out: Dict[str, Any], contexts: List[Dict[str, Any
                         if isinstance(risk, dict):
                             candidate_ids.extend(risk.get("evidence", []))
         out["sources"] = [_source_from_context(index[eid]) for eid in candidate_ids[:8] if eid in index]
+        if diagnostics is not None and out["sources"]:
+            diagnostics["source_insertions"].append({"path": "/sources", "reason": insertion_reason})
 
     if not out["sources"]:
         out["sources"] = [_source_from_context(context) for context in contexts[:6]]
+        if diagnostics is not None and out["sources"]:
+            diagnostics["source_insertions"].append({"path": "/sources", "reason": "context_fallback"})
 
+    if diagnostics is not None:
+        diagnostics["after_sanitization"] = _citation_snapshot(out)
+        diagnostics["status"] = "completed"
     return out
 
 
@@ -1077,6 +1139,10 @@ def retrieve(
             "mechanism": "pinecone_vector",
             "fallback_enabled": fallback_enabled,
             "fallback_activated": False,
+            "embedding_requests": 0,
+            "embedding_input_tokens": 0,
+            "embedding_total_tokens": 0,
+            "pinecone_query_requests": 0,
             "error_type": None,
         })
 
@@ -1085,7 +1151,8 @@ def retrieve(
         pc = Pinecone(api_key=_env("PINECONE_API_KEY"))
         index = pc.Index(_env("PINECONE_INDEX"))
 
-        qvec = embed(client, query, os.getenv("OPENAI_EMBED_MODEL", EMBED_MODEL_DEFAULT))
+        qvec = embed(client, query, os.getenv("OPENAI_EMBED_MODEL", EMBED_MODEL_DEFAULT),
+                     execution_status=execution_status)
 
         filt = {}
 
@@ -1096,6 +1163,8 @@ def retrieve(
         if exclude_owner_responses:
             filt["is_owner_response"] = {"$ne": True}
 
+        if execution_status is not None:
+            execution_status["pinecone_query_requests"] += 1
         res = index.query(
             vector=qvec,
             top_k=top_k,
@@ -1509,11 +1578,40 @@ CONTEXT:
 # =========================================================
 # MAIN
 # =========================================================
+def _generation_completion(api, response):
+    """Record provider-reported completion independently of JSON validity."""
+    if api == "responses_api":
+        status = getattr(response, "status", None)
+        details = getattr(response, "incomplete_details", None)
+        reason = getattr(details, "reason", None)
+        truncated = (reason == "max_output_tokens" if reason is not None
+                     else False if status == "completed" else None)
+        completed = True if status == "completed" else False if status in (
+            "incomplete", "failed", "cancelled", "queued", "in_progress"
+        ) else None
+    else:
+        choices = getattr(response, "choices", None) or []
+        status = None
+        reason = getattr(choices[0], "finish_reason", None) if choices else None
+        truncated = reason == "length" if reason is not None else None
+        completed = True if reason == "stop" else False if reason in (
+            "length", "content_filter", "tool_calls", "function_call"
+        ) else None
+    return {
+        "api": api,
+        "provider_status": status,
+        "termination_reason": reason,
+        "completed": completed,
+        "output_truncated": truncated,
+    }
+
+
 def generate_grounded_response(
     query: str,
     top_k: int = 8,
     min_recurring_reviews: int = 2,
     include_debug: bool = False,
+    capture_failures: bool = False,
 ):
 
     execution_start = time.perf_counter()
@@ -1595,6 +1693,10 @@ def generate_grounded_response(
             "mechanism": None,
             "fallback_enabled": configuration["internal_retrieval_fallback_enabled"],
             "fallback_activated": False,
+            "embedding_requests": 0,
+            "embedding_input_tokens": 0,
+            "embedding_total_tokens": 0,
+            "pinecone_query_requests": 0,
             "error_type": None,
         },
         "external_retrieval": {
@@ -1602,6 +1704,7 @@ def generate_grounded_response(
             "search_status": "not_started" if external_enabled else "disabled",
             "search_requests": 0,
             "documents_found": 0,
+            "fetch_requests": 0,
             "full_text_acquired": 0,
             "snippet_fallbacks": 0,
             "document_fetch_failures": 0,
@@ -1631,6 +1734,7 @@ def generate_grounded_response(
         "responses_api_attempts": 0,
         "chat_completions_attempts": 0,
         "valid_json_object": None,
+        "completion_records": [],
         "skip_reason": None,
         "errors": [],
     }
@@ -1645,6 +1749,8 @@ def generate_grounded_response(
     }
 
     def apply_context_budget(retrieved):
+        if include_debug:
+            pipeline_states["combined_contexts"] = retrieved
         selected, report = select_prompt_contexts(
             retrieved,
             configuration["generation_model"],
@@ -1673,49 +1779,227 @@ def generate_grounded_response(
                 time.perf_counter() - execution_start, 6
             )
             debug = out.setdefault("debug", {})
+            internal = execution_integrity["internal_retrieval"]
+            external = execution_integrity["external_retrieval"]
+            persistence = external["persistence_integrity"]
+            def sum_usage(key):
+                values = [internal.get(key, 0), persistence.get(key, 0)]
+                return None if None in values else sum(values)
+            execution_metrics["embedding_input_tokens"] = sum_usage("embedding_input_tokens")
+            execution_metrics["embedding_total_tokens"] = sum_usage("embedding_total_tokens")
+            execution_metrics["service_requests"] = {
+                "embedding": sum_usage("embedding_requests"),
+                "pinecone_query": internal.get("pinecone_query_requests", 0),
+                "pinecone_upsert": persistence.get("upsert_batches_attempted", 0),
+                "search": external["search_requests"],
+                "document_fetch": external["fetch_requests"],
+                "responses_api": generation_integrity["responses_api_attempts"],
+                "chat_completions_api": generation_integrity["chat_completions_attempts"],
+            }
             debug["execution_metrics"] = execution_metrics
             debug["configuration"] = configuration
             debug["execution_integrity"] = execution_integrity
         return out
 
-    retrieval_start = time.perf_counter()
-    contexts = retrieve(
-        query,
-        top_k=top_k,
-        execution_status=execution_integrity["internal_retrieval"],
-    ) if internal_enabled else []
-
-    if internal_enabled:
-        execution_metrics["internal_retrieval_seconds"] = round(
-            time.perf_counter() - retrieval_start, 6
-        )
-
     pipeline_states = {
-        "internal_contexts": contexts,
+        "internal_contexts": [],
         "external_contexts": [],
         "combined_contexts": [],
         "selected_contexts": [],
         "augmented_prompt": None,
         "raw_model_response": None,
+        "citation_processing": {"status": "not_run"},
     } if include_debug else None
 
     try:
-        client = OpenAI(api_key=_env("OPENAI_API_KEY"))
-    except RuntimeError:
-        if external_enabled:
-            external_integrity = execution_integrity["external_retrieval"]
-            external_integrity["status"] = "failed"
-            external_integrity["errors"].append({
+        active_stage = "internal_retrieval"
+        stage_start = retrieval_start = time.perf_counter()
+        contexts = retrieve(
+            query,
+            top_k=top_k,
+            execution_status=execution_integrity["internal_retrieval"],
+        ) if internal_enabled else []
+
+        if include_debug:
+            pipeline_states["internal_contexts"] = contexts
+
+        if internal_enabled:
+            execution_metrics["internal_retrieval_seconds"] = round(
+                time.perf_counter() - retrieval_start, 6
+            )
+
+        active_stage = "client_initialization"
+        stage_start = time.perf_counter()
+        try:
+            client = OpenAI(api_key=_env("OPENAI_API_KEY"))
+        except RuntimeError:
+            if external_enabled:
+                external_integrity = execution_integrity["external_retrieval"]
+                external_integrity["status"] = "failed"
+                external_integrity["errors"].append({
+                    "stage": "client_initialization",
+                    "error_type": "RuntimeError",
+                })
+
+            generation_integrity["errors"].append({
                 "stage": "client_initialization",
                 "error_type": "RuntimeError",
             })
 
-        generation_integrity["errors"].append({
-            "stage": "client_initialization",
-            "error_type": "RuntimeError",
-        })
+            retrieved_contexts = contexts
+            contexts = apply_context_budget(retrieved_contexts)
+            agg = aggregate_contexts(contexts)
 
-        retrieved_contexts = contexts
+            if not contexts:
+                generation_integrity["status"] = "skipped"
+                generation_integrity["skip_reason"] = (
+                    "No retrieved contexts"
+                    if not retrieved_contexts
+                    else "No retrieved contexts fit the prompt budget"
+                )
+
+                out = {
+                    "INSUFFICIENT_CONTEXT": True,
+                    "clarifying_question": "Please provide relevant documents or clarify the scope of your question.",
+                    "sources": [],
+                    "used_chunk_ids": [],
+                }
+
+            elif not generation_integrity["local_fallback_enabled"]:
+                generation_integrity["status"] = "failed"
+                raise RuntimeError(
+                    "Generation client initialization failed; local fallback disabled"
+                )
+
+            else:
+                generation_integrity["local_fallback_activated"] = True
+                generation_integrity["mechanism"] = "local_grounded_response"
+
+                local_start = time.perf_counter()
+
+                out = _build_local_grounded_response(
+                    query=query,
+                    contexts=contexts,
+                    workflow=workflow,
+                    agg=agg,
+                    include_debug=include_debug,
+                )
+
+                execution_metrics["generation_seconds"] = round(
+                    time.perf_counter() - local_start, 6
+                )
+
+                generation_integrity["status"] = "fallback_success"
+
+            out = _sanitize_generated_output(out, contexts, pipeline_states["citation_processing"] if include_debug else None)
+            out["retrieval_sources"] = _retrieval_sources(
+                retrieved_contexts
+            )
+
+            if include_debug:
+                out.setdefault("debug", {})["pipeline_states"] = pipeline_states
+
+            return attach_execution_metrics(out)
+
+        if external_enabled:
+            active_stage = "external_retrieval"
+            stage_start = external_start = time.perf_counter()
+            external_contexts, external_stats = refresh_external_contexts(query, client)
+
+            external_integrity = execution_integrity["external_retrieval"]
+            search_integrity = external_stats["search_integrity"]
+            document_integrity = external_stats["document_integrity"]
+            persistence_integrity = external_stats["persistence_integrity"]
+
+            external_integrity.update({
+                "search_status": search_integrity["search_status"],
+                "search_requests": search_integrity["search_requests"],
+                "documents_found": search_integrity["documents_found"],
+                "fetch_requests": sum(d["fetch_requests"] for d in document_integrity),
+                "full_text_acquired": sum(
+                    d["content_origin"] == "website_text"
+                    for d in document_integrity
+                ),
+                "snippet_fallbacks": sum(
+                    d["content_origin"] == "search_snippet"
+                    for d in document_integrity
+                ),
+                "document_fetch_failures": sum(
+                    d["fetch_status"] == "failed"
+                    for d in document_integrity
+                ),
+                "documents_rejected": sum(
+                    d["preparation_status"] == "rejected"
+                    for d in document_integrity
+                ),
+                "contexts_created": len(external_contexts),
+                "persistence_status": persistence_integrity["persistence_status"],
+                "search_integrity": search_integrity,
+                "document_integrity": document_integrity,
+                "persistence_integrity": persistence_integrity,
+            })
+
+            if search_integrity["search_error_type"]:
+                external_integrity["errors"].append({
+                    "stage": "search",
+                    "error_type": search_integrity["search_error_type"],
+                })
+
+            for document in document_integrity:
+                if document["fetch_error_type"]:
+                    external_integrity["errors"].append({
+                        "stage": "document_acquisition",
+                        "source_url": document["source_url"],
+                        "error_type": document["fetch_error_type"],
+                    })
+
+            external_integrity["errors"].extend(
+                persistence_integrity["errors"]
+            )
+
+            search_status = external_integrity["search_status"]
+
+            if search_status in ("disabled", "failed", "no_results"):
+                external_integrity["status"] = search_status
+            elif not external_contexts:
+                external_integrity["status"] = "no_usable_content"
+            elif (
+                external_integrity["snippet_fallbacks"]
+                or external_integrity["document_fetch_failures"]
+                or external_integrity["documents_rejected"]
+                or external_integrity["persistence_status"] in (
+                    "failed", "partial_success"
+                )
+                or any(
+                    d["fetch_status"] != "success"
+                    for d in document_integrity
+                )
+            ):
+                external_integrity["status"] = "partial_success"
+            else:
+                external_integrity["status"] = "success"
+
+            execution_metrics["external_retrieval_seconds"] = round(
+                time.perf_counter() - external_start, 6
+            )
+        else:
+            external_contexts = []
+            external_stats = {
+                "serpapi_docs": 0,
+                "external_chunks": 0,
+                "pinecone_upserted": 0,
+            }
+        if include_debug:
+            pipeline_states["external_contexts"] = external_contexts
+
+        active_stage = "context_selection"
+        stage_start = time.perf_counter()
+        combined_limit = max(top_k + len(external_contexts), top_k)
+        retrieved_contexts = _dedupe_contexts(
+            contexts + external_contexts,
+            limit=combined_limit,
+        )
+
         contexts = apply_context_budget(retrieved_contexts)
         agg = aggregate_contexts(contexts)
 
@@ -1732,381 +2016,259 @@ def generate_grounded_response(
                 "clarifying_question": "Please provide relevant documents or clarify the scope of your question.",
                 "sources": [],
                 "used_chunk_ids": [],
+                "retrieval_sources": _retrieval_sources(
+                    retrieved_contexts
+                ),
             }
 
-        elif not generation_integrity["local_fallback_enabled"]:
-            generation_integrity["status"] = "failed"
-            raise RuntimeError(
-                "Generation client initialization failed; local fallback disabled"
+            if include_debug:
+                out["debug"] = {
+                    "workflow": workflow,
+                    "num_contexts": 0,
+                    "control_families": agg,
+                    "external_search": external_stats,
+                    "generation_skipped": True,
+                    "generation_skip_reason": generation_integrity[
+                        "skip_reason"
+                    ],
+                    "pipeline_states": pipeline_states,
+                }
+
+            return attach_execution_metrics(out)
+
+        active_stage = "prompt_construction"
+        stage_start = time.perf_counter()
+        model = configuration["generation_model"]
+        messages = build_prompt(query, contexts, agg, workflow)
+
+        if include_debug:
+            pipeline_states["augmented_prompt"] = messages
+
+        capacity = assess_prompt_capacity(
+            messages,
+            model,
+            configuration["generation_total_token_budget"],
+            configuration["generation_max_output_tokens"],
+        )
+
+        execution_integrity["prompt_capacity"] = capacity
+
+        if not capacity["within_budget"]:
+            generation_integrity["status"] = "rejected"
+            generation_integrity["skip_reason"] = (
+                "Augmented prompt exceeds configured capacity"
             )
 
-        else:
+            out = {
+                "EXECUTION_REJECTED": True,
+                "error_code": "PROMPT_CAPACITY_EXCEEDED",
+                "error_message": (
+                    "The augmented prompt and reserved output "
+                    "exceed the configured generation token budget."
+                ),
+                "sources": [],
+                "used_chunk_ids": [],
+                "retrieval_sources": _retrieval_sources(
+                    retrieved_contexts
+                ),
+            }
+
+            if include_debug:
+                out["debug"] = {
+                    "workflow": workflow,
+                    "num_contexts": len(contexts),
+                    "control_families": agg,
+                    "external_search": external_stats,
+                    "generation_skipped": True,
+                    "generation_skip_reason": generation_integrity[
+                        "skip_reason"
+                    ],
+                    "pipeline_states": pipeline_states,
+                }
+
+            return attach_execution_metrics(out)
+
+        generation_error = None
+        active_stage = "generation"
+        stage_start = generation_start = time.perf_counter()
+
+        execution_metrics["input_tokens"] = None
+        execution_metrics["output_tokens"] = None
+        execution_metrics["total_generation_tokens"] = None
+
+        generation_stage = "responses_api"
+
+        try:
+            try:
+                generation_integrity["mechanism"] = "responses_api"
+                generation_integrity["responses_api_attempts"] += 1
+
+                resp = client.responses.create(
+                    model=model,
+                    input=messages,
+                    text={"format": {"type": "json_object"}},
+                    temperature=configuration["temperature"],
+                    max_output_tokens=configuration[
+                        "generation_max_output_tokens"
+                    ],
+                )
+                usage = getattr(resp, "usage", None)
+                execution_metrics["input_tokens"] = getattr(usage, "input_tokens", None)
+                execution_metrics["output_tokens"] = getattr(usage, "output_tokens", None)
+                execution_metrics["total_generation_tokens"] = getattr(usage, "total_tokens", None)
+
+                generation_integrity["completion_records"].append(
+                    _generation_completion("responses_api", resp)
+                )
+                raw = resp.output_text.strip()
+            except Exception as responses_exc:
+                generation_error = (
+                    f"responses_api: {type(responses_exc).__name__}"
+                )
+
+                generation_integrity["errors"].append({
+                    "stage": "responses_api",
+                    "error_type": type(responses_exc).__name__,
+                })
+
+                if not generation_integrity["api_fallback_enabled"]:
+                    raise
+
+                generation_stage = "chat_completions_api"
+                generation_integrity["api_fallback_activated"] = True
+                generation_integrity["mechanism"] = "chat_completions_api"
+                generation_integrity["chat_completions_attempts"] += 1
+
+                chat_resp = client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    response_format={"type": "json_object"},
+                    temperature=configuration["temperature"],
+                    max_completion_tokens=configuration[
+                        "generation_max_output_tokens"
+                    ],
+                )
+                usage = getattr(chat_resp, "usage", None)
+                execution_metrics["input_tokens"] = getattr(usage, "prompt_tokens", None)
+                execution_metrics["output_tokens"] = getattr(usage, "completion_tokens", None)
+                execution_metrics["total_generation_tokens"] = getattr(usage, "total_tokens", None)
+
+                generation_integrity["completion_records"].append(
+                    _generation_completion("chat_completions_api", chat_resp)
+                )
+                raw = (chat_resp.choices[0].message.content or "").strip()
+
+            if include_debug:
+                pipeline_states["raw_model_response"] = raw
+
+            generation_stage = "response_parsing"
+            generation_integrity["valid_json_object"] = False
+
+            cleaned = _extract_json_object(raw)
+            out = json.loads(cleaned)
+
+            if not isinstance(out, dict):
+                raise ValueError("Generated response is not a JSON object")
+
+            generation_integrity["valid_json_object"] = True
+            generation_integrity["status"] = (
+                "fallback_success"
+                if generation_integrity["api_fallback_activated"]
+                else "success"
+            )
+
+        except Exception as exc:
+            error_record = {
+                "stage": generation_stage,
+                "error_type": type(exc).__name__,
+            }
+
+            if error_record not in generation_integrity["errors"]:
+                generation_integrity["errors"].append(error_record)
+
+            error_label = f"{generation_stage}: {type(exc).__name__}"
+
+            generation_error = (
+                f"{generation_error}; {error_label}"
+                if generation_error and generation_error != error_label
+                else error_label
+            )
+
+            if not generation_integrity["local_fallback_enabled"]:
+                generation_integrity["status"] = "failed"
+                raise RuntimeError(
+                    f"Generation failed at {generation_stage} "
+                    f"({type(exc).__name__}); local fallback disabled"
+                ) from exc
+
             generation_integrity["local_fallback_activated"] = True
             generation_integrity["mechanism"] = "local_grounded_response"
 
-            local_start = time.perf_counter()
-
-            out = _build_local_grounded_response(
-                query=query,
-                contexts=contexts,
-                workflow=workflow,
-                agg=agg,
-                include_debug=include_debug,
-            )
-
-            execution_metrics["generation_seconds"] = round(
-                time.perf_counter() - local_start, 6
-            )
+            try:
+                out = _build_local_grounded_response(
+                    query=query,
+                    contexts=contexts,
+                    workflow=workflow,
+                    agg=agg,
+                    include_debug=include_debug,
+                )
+            except Exception as local_exc:
+                generation_integrity["status"] = "failed"
+                generation_integrity["errors"].append({
+                    "stage": "local_grounded_response",
+                    "error_type": type(local_exc).__name__,
+                })
+                raise RuntimeError(
+                    "Local generation fallback failed"
+                ) from local_exc
 
             generation_integrity["status"] = "fallback_success"
 
-        out = _sanitize_generated_output(out, contexts)
-        out["retrieval_sources"] = _retrieval_sources(
-            retrieved_contexts
+        execution_metrics["generation_seconds"] = round(
+            time.perf_counter() - generation_start, 6
         )
 
-        if include_debug:
-            out.setdefault("debug", {})["pipeline_states"] = pipeline_states
-
-        return attach_execution_metrics(out)
-
-    if external_enabled:
-        external_start = time.perf_counter()
-        external_contexts, external_stats = refresh_external_contexts(query, client)
-
-        external_integrity = execution_integrity["external_retrieval"]
-        search_integrity = external_stats["search_integrity"]
-        document_integrity = external_stats["document_integrity"]
-        persistence_integrity = external_stats["persistence_integrity"]
-
-        external_integrity.update({
-            "search_status": search_integrity["search_status"],
-            "search_requests": search_integrity["search_requests"],
-            "documents_found": search_integrity["documents_found"],
-            "full_text_acquired": sum(
-                d["content_origin"] == "website_text"
-                for d in document_integrity
-            ),
-            "snippet_fallbacks": sum(
-                d["content_origin"] == "search_snippet"
-                for d in document_integrity
-            ),
-            "document_fetch_failures": sum(
-                d["fetch_status"] == "failed"
-                for d in document_integrity
-            ),
-            "documents_rejected": sum(
-                d["preparation_status"] == "rejected"
-                for d in document_integrity
-            ),
-            "contexts_created": len(external_contexts),
-            "persistence_status": persistence_integrity["persistence_status"],
-            "search_integrity": search_integrity,
-            "document_integrity": document_integrity,
-            "persistence_integrity": persistence_integrity,
-        })
-
-        if search_integrity["search_error_type"]:
-            external_integrity["errors"].append({
-                "stage": "search",
-                "error_type": search_integrity["search_error_type"],
-            })
-
-        for document in document_integrity:
-            if document["fetch_error_type"]:
-                external_integrity["errors"].append({
-                    "stage": "document_acquisition",
-                    "source_url": document["source_url"],
-                    "error_type": document["fetch_error_type"],
-                })
-
-        external_integrity["errors"].extend(
-            persistence_integrity["errors"]
-        )
-
-        search_status = external_integrity["search_status"]
-
-        if search_status in ("disabled", "failed", "no_results"):
-            external_integrity["status"] = search_status
-        elif not external_contexts:
-            external_integrity["status"] = "no_usable_content"
-        elif (
-            external_integrity["snippet_fallbacks"]
-            or external_integrity["document_fetch_failures"]
-            or external_integrity["documents_rejected"]
-            or external_integrity["persistence_status"] in (
-                "failed", "partial_success"
-            )
-            or any(
-                d["fetch_status"] != "success"
-                for d in document_integrity
-            )
-        ):
-            external_integrity["status"] = "partial_success"
-        else:
-            external_integrity["status"] = "success"
-
-        execution_metrics["external_retrieval_seconds"] = round(
-            time.perf_counter() - external_start, 6
-        )
-    else:
-        external_contexts = []
-        external_stats = {
-            "serpapi_docs": 0,
-            "external_chunks": 0,
-            "pinecone_upserted": 0,
-        }
-    if include_debug:
-        pipeline_states["external_contexts"] = external_contexts
-
-    combined_limit = max(top_k + len(external_contexts), top_k)
-    retrieved_contexts = _dedupe_contexts(
-        contexts + external_contexts,
-        limit=combined_limit,
-    )
-
-    contexts = apply_context_budget(retrieved_contexts)
-    agg = aggregate_contexts(contexts)
-
-    if not contexts:
-        generation_integrity["status"] = "skipped"
-        generation_integrity["skip_reason"] = (
-            "No retrieved contexts"
-            if not retrieved_contexts
-            else "No retrieved contexts fit the prompt budget"
-        )
-
-        out = {
-            "INSUFFICIENT_CONTEXT": True,
-            "clarifying_question": "Please provide relevant documents or clarify the scope of your question.",
-            "sources": [],
-            "used_chunk_ids": [],
-            "retrieval_sources": _retrieval_sources(
-                retrieved_contexts
-            ),
-        }
-
-        if include_debug:
-            out["debug"] = {
-                "workflow": workflow,
-                "num_contexts": 0,
-                "control_families": agg,
-                "external_search": external_stats,
-                "generation_skipped": True,
-                "generation_skip_reason": generation_integrity[
-                    "skip_reason"
-                ],
-                "pipeline_states": pipeline_states,
-            }
-
-        return attach_execution_metrics(out)
-
-    model = configuration["generation_model"]
-    messages = build_prompt(query, contexts, agg, workflow)
-
-    if include_debug:
-        pipeline_states["augmented_prompt"] = messages
-
-    capacity = assess_prompt_capacity(
-        messages,
-        model,
-        configuration["generation_total_token_budget"],
-        configuration["generation_max_output_tokens"],
-    )
-
-    execution_integrity["prompt_capacity"] = capacity
-
-    if not capacity["within_budget"]:
-        generation_integrity["status"] = "rejected"
-        generation_integrity["skip_reason"] = (
-            "Augmented prompt exceeds configured capacity"
-        )
-
-        out = {
-            "EXECUTION_REJECTED": True,
-            "error_code": "PROMPT_CAPACITY_EXCEEDED",
-            "error_message": (
-                "The augmented prompt and reserved output "
-                "exceed the configured generation token budget."
-            ),
-            "sources": [],
-            "used_chunk_ids": [],
-            "retrieval_sources": _retrieval_sources(
-                retrieved_contexts
-            ),
-        }
-
-        if include_debug:
+        if include_debug and "debug" not in out:
             out["debug"] = {
                 "workflow": workflow,
                 "num_contexts": len(contexts),
                 "control_families": agg,
                 "external_search": external_stats,
-                "generation_skipped": True,
-                "generation_skip_reason": generation_integrity[
-                    "skip_reason"
-                ],
-                "pipeline_states": pipeline_states,
             }
-
-        return attach_execution_metrics(out)
-
-    generation_error = None
-    generation_start = time.perf_counter()
-
-    execution_metrics["input_tokens"] = None
-    execution_metrics["output_tokens"] = None
-    execution_metrics["total_generation_tokens"] = None
-
-    generation_stage = "responses_api"
-
-    try:
-        try:
-            generation_integrity["mechanism"] = "responses_api"
-            generation_integrity["responses_api_attempts"] += 1
-
-            resp = client.responses.create(
-                model=model,
-                input=messages,
-                text={"format": {"type": "json_object"}},
-                temperature=configuration["temperature"],
-                max_output_tokens=configuration[
-                    "generation_max_output_tokens"
-                ],
-            )
-            usage = getattr(resp, "usage", None)
-            execution_metrics["input_tokens"] = getattr(usage, "input_tokens", None)
-            execution_metrics["output_tokens"] = getattr(usage, "output_tokens", None)
-            execution_metrics["total_generation_tokens"] = getattr(usage, "total_tokens", None)
-
-            raw = resp.output_text.strip()
-        except Exception as responses_exc:
-            generation_error = (
-                f"responses_api: {type(responses_exc).__name__}"
-            )
-
-            generation_integrity["errors"].append({
-                "stage": "responses_api",
-                "error_type": type(responses_exc).__name__,
-            })
-
-            if not generation_integrity["api_fallback_enabled"]:
-                raise
-
-            generation_stage = "chat_completions_api"
-            generation_integrity["api_fallback_activated"] = True
-            generation_integrity["mechanism"] = "chat_completions_api"
-            generation_integrity["chat_completions_attempts"] += 1
-
-            chat_resp = client.chat.completions.create(
-                model=model,
-                messages=messages,
-                response_format={"type": "json_object"},
-                temperature=configuration["temperature"],
-                max_completion_tokens=configuration[
-                    "generation_max_output_tokens"
-                ],
-            )
-            usage = getattr(chat_resp, "usage", None)
-            execution_metrics["input_tokens"] = getattr(usage, "prompt_tokens", None)
-            execution_metrics["output_tokens"] = getattr(usage, "completion_tokens", None)
-            execution_metrics["total_generation_tokens"] = getattr(usage, "total_tokens", None)
-
-            raw = (chat_resp.choices[0].message.content or "").strip()
+            if generation_error:
+                out["debug"]["generation_error"] = generation_error
+        elif include_debug:
+            out["debug"]["external_search"] = external_stats
+            if generation_error:
+                out["debug"]["generation_error"] = generation_error
 
         if include_debug:
-            pipeline_states["raw_model_response"] = raw
+            out.setdefault("debug", {})["pipeline_states"] = pipeline_states
 
-        generation_stage = "response_parsing"
-        generation_integrity["valid_json_object"] = False
+        active_stage = "response_processing"
+        stage_start = time.perf_counter()
+        if include_debug:
+            pipeline_states["citation_processing"]["before_response_processing"] = _citation_snapshot(out)
+        if wants_attack_vectors(query) and not wants_risk_categorization(query):
+            out.pop("risk_categories", None)
 
-        cleaned = _extract_json_object(raw)
-        out = json.loads(cleaned)
-
-        if not isinstance(out, dict):
-            raise ValueError("Generated response is not a JSON object")
-
-        generation_integrity["valid_json_object"] = True
-        generation_integrity["status"] = (
-            "fallback_success"
-            if generation_integrity["api_fallback_activated"]
-            else "success"
+        out = _sanitize_generated_output(out, contexts, pipeline_states["citation_processing"] if include_debug else None)
+        out["retrieval_sources"] = _retrieval_sources(
+            retrieved_contexts
         )
 
+        return attach_execution_metrics(out)
     except Exception as exc:
-        error_record = {
-            "stage": generation_stage,
+        if not (include_debug and capture_failures):
+            raise
+        if active_stage in ("internal_retrieval", "external_retrieval", "generation"):
+            execution_metrics[active_stage + "_seconds"] = round(time.perf_counter() - stage_start, 6)
+        execution_integrity["failure"] = {
+            "stage": active_stage,
             "error_type": type(exc).__name__,
         }
-
-        if error_record not in generation_integrity["errors"]:
-            generation_integrity["errors"].append(error_record)
-
-        error_label = f"{generation_stage}: {type(exc).__name__}"
-
-        generation_error = (
-            f"{generation_error}; {error_label}"
-            if generation_error and generation_error != error_label
-            else error_label
-        )
-
-        if not generation_integrity["local_fallback_enabled"]:
-            generation_integrity["status"] = "failed"
-            raise RuntimeError(
-                f"Generation failed at {generation_stage} "
-                f"({type(exc).__name__}); local fallback disabled"
-            ) from exc
-
-        generation_integrity["local_fallback_activated"] = True
-        generation_integrity["mechanism"] = "local_grounded_response"
-
-        try:
-            out = _build_local_grounded_response(
-                query=query,
-                contexts=contexts,
-                workflow=workflow,
-                agg=agg,
-                include_debug=include_debug,
-            )
-        except Exception as local_exc:
-            generation_integrity["status"] = "failed"
-            generation_integrity["errors"].append({
-                "stage": "local_grounded_response",
-                "error_type": type(local_exc).__name__,
-            })
-            raise RuntimeError(
-                "Local generation fallback failed"
-            ) from local_exc
-
-        generation_integrity["status"] = "fallback_success"
-
-    execution_metrics["generation_seconds"] = round(
-        time.perf_counter() - generation_start, 6
-    )
-
-    if include_debug and "debug" not in out:
-        out["debug"] = {
-            "workflow": workflow,
-            "num_contexts": len(contexts),
-            "control_families": agg,
-            "external_search": external_stats,
-        }
-        if generation_error:
-            out["debug"]["generation_error"] = generation_error
-    elif include_debug:
-        out["debug"]["external_search"] = external_stats
-        if generation_error:
-            out["debug"]["generation_error"] = generation_error
-
-    if include_debug:
-        out.setdefault("debug", {})["pipeline_states"] = pipeline_states
-
-    if wants_attack_vectors(query) and not wants_risk_categorization(query):
-        out.pop("risk_categories", None)
-
-    out = _sanitize_generated_output(out, contexts)
-    out["retrieval_sources"] = _retrieval_sources(
-        retrieved_contexts
-    )
-
-    return attach_execution_metrics(out)
+        return attach_execution_metrics({
+            "EXECUTION_FAILED": True,
+            "error": "PIPELINE_EXECUTION_FAILED",
+            "debug": {"pipeline_states": pipeline_states},
+        })
