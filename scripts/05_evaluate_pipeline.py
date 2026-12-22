@@ -496,7 +496,7 @@ def prepare_evaluation_units(record):
 
 SEMANTIC_LABELS = frozenset(('fully_supported', 'partially_supported', 'unsupported',
                              'contradicted', 'indeterminate', 'not_applicable'))
-SEMANTIC_VERSION = '0.3'
+SEMANTIC_VERSION = '0.4'
 
 
 def normalize_quote_field(span, id_field):
@@ -547,7 +547,7 @@ def assess_propositions(propositions, evidence, evaluator, *, model_id, scope, r
         'require evidence IDs. Never copy quotations. Do not assign numerical scores.'
     )
     if relevance:
-        instructions += (' For this relevance task, propositions are retrieved passages and evidence is the question and its required facts. Interpret fully_supported as directly useful to answering the question, partially_supported as partly useful, unsupported as irrelevant. Contradictory information can be relevant; do not judge truth. Classify EVERY supplied passage, including irrelevant passages. Return exactly one judgment per proposition ID. Use a brief rationale and reference the question or requirement ID for relevant passages.')
+        instructions += (' For this relevance task, propositions are retrieved passages and evidence is the question and its required facts. Interpret fully_supported as directly useful to answering the question, partially_supported as partly useful, unsupported as irrelevant. Contradictory information can be relevant; do not judge truth. Classify EVERY supplied passage, including irrelevant passages. Return exactly one judgment per proposition ID. Use a brief rationale. For relevance only, spans may be a list of plain question or requirement ID strings, or the evidence_id objects shown above. Use empty spans for irrelevant passages.')
     payload = json.dumps({'scope': scope, 'propositions': propositions, 'evidence': evidence},
                          ensure_ascii=False, sort_keys=True)
     record = {'semantic_version': SEMANTIC_VERSION, 'model_id': model_id, 'scope': scope,
@@ -574,6 +574,9 @@ def assess_propositions(propositions, evidence, evaluator, *, model_id, scope, r
                     'label', 'unknown label')
             nonempty(j['rationale'], 'rationale')
             require(isinstance(j['spans'], list), 'spans', 'expected list')
+            if relevance:
+                j['spans'] = [{'evidence_id': span} if isinstance(span, str) else span
+                              for span in j['spans']]
             for span in j['spans']:
                 normalize_quote_field(span, 'evidence_id')
                 object_fields(span, ('evidence_id',), 'span')
