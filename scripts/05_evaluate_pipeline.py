@@ -496,7 +496,12 @@ def prepare_evaluation_units(record):
 
 SEMANTIC_LABELS = frozenset(('fully_supported', 'partially_supported', 'unsupported',
                              'contradicted', 'indeterminate', 'not_applicable'))
-SEMANTIC_VERSION = '0.4'
+SEMANTIC_VERSION = '0.5'
+
+
+def normalize_identifier_spans(spans, id_field):
+    """Accept plain IDs or objects; downstream validation still checks provenance."""
+    return [{id_field: span} if isinstance(span, str) else span for span in spans]
 
 
 def normalize_quote_field(span, id_field):
@@ -544,10 +549,15 @@ def assess_propositions(propositions, evidence, evaluator, *, model_id, scope, r
         'not_applicable. Distinguish missing evidence from contradiction. Use indeterminate '
         'for unresolved ambiguity. Use not_applicable only for genuinely inapplicable '
         'propositions, not missing evidence. Support, partial support and contradiction '
-        'require evidence IDs. Never copy quotations. Do not assign numerical scores.'
+        'require evidence IDs. Spans may also contain plain evidence ID strings. Never copy quotations. Do not assign numerical scores.'
     )
+    if scope in ('retrieved', 'generation', 'response', 'citation') and not relevance:
+        instructions += (' Missing support is unsupported, even if the proposition might be true elsewhere. '
+                         'For example, if evidence does not discuss a statutory obligation, label the obligation unsupported with empty spans. '
+                         'Use indeterminate only for genuine ambiguity in supplied material and cite the ambiguous passages. '
+                         'If some but not all substantive elements are established, use partially_supported with supporting IDs.')
     if relevance:
-        instructions += (' For this relevance task, propositions are retrieved passages and evidence is the question and its required facts. Interpret fully_supported as directly useful to answering the question, partially_supported as partly useful, unsupported as irrelevant. Contradictory information can be relevant; do not judge truth. Classify EVERY supplied passage, including irrelevant passages. Return exactly one judgment per proposition ID. Use a brief rationale. For relevance only, spans may be a list of plain question or requirement ID strings, or the evidence_id objects shown above. Use empty spans for irrelevant passages.')
+        instructions += (' For this relevance task, propositions are retrieved passages and evidence is the question and its required facts. Interpret fully_supported as directly useful to answering the question, partially_supported as partly useful, unsupported as irrelevant. Contradictory information can be relevant; do not judge truth. Classify EVERY supplied passage, including irrelevant passages. Return exactly one judgment per proposition ID. Use a brief rationale. For relevance, spans may be a list of plain question or requirement ID strings, or the evidence_id objects shown above. Use empty spans for irrelevant passages.')
     payload = json.dumps({'scope': scope, 'propositions': propositions, 'evidence': evidence},
                          ensure_ascii=False, sort_keys=True)
     record = {'semantic_version': SEMANTIC_VERSION, 'model_id': model_id, 'scope': scope,
@@ -574,9 +584,7 @@ def assess_propositions(propositions, evidence, evaluator, *, model_id, scope, r
                     'label', 'unknown label')
             nonempty(j['rationale'], 'rationale')
             require(isinstance(j['spans'], list), 'spans', 'expected list')
-            if relevance:
-                j['spans'] = [{'evidence_id': span} if isinstance(span, str) else span
-                              for span in j['spans']]
+            j['spans'] = normalize_identifier_spans(j['spans'], 'evidence_id')
             for span in j['spans']:
                 normalize_quote_field(span, 'evidence_id')
                 object_fields(span, ('evidence_id',), 'span')
@@ -593,7 +601,7 @@ def assess_propositions(propositions, evidence, evaluator, *, model_id, scope, r
     return record
 
 
-SEMANTIC_DECOMPOSITION_VERSION = '0.3'
+SEMANTIC_DECOMPOSITION_VERSION = '0.4'
 
 
 def semantic_decompose(units, evaluator, *, model_id, scope):
@@ -611,7 +619,7 @@ def semantic_decompose(units, evaluator, *, model_id, scope):
         'For evidence scopes, reconstruct meaningful passages across overlapping fragments '
         'only when justified by provenance; preserve distinct information. Preserve negation, '
         'dates, scope, conditions, uncertainty and regulatory modality. Do not add facts. '
-        'Return JSON with exactly this shape: {"units":[{"text":"unit text","spans":[{"source_id":"ID"}]}],"exclusions":[{"source_id":"ID","rationale":"reason"}]}. Use exact keys; use empty exclusions if none. Return source IDs only, not quotations. Every source must be represented '
+        'Return JSON with exactly this shape: {"units":[{"text":"unit text","spans":[{"source_id":"ID"}]}],"exclusions":[{"source_id":"ID","rationale":"reason"}]}. Use exact keys; use empty exclusions if none. Return source IDs only, not quotations. Plain ID strings in spans are also accepted. Every source must be represented '
         'or explicitly excluded as non-substantive; never exclude inconvenient claims. '
         'Do not assign scores. A source may support multiple units.'
     )
@@ -642,6 +650,7 @@ def semantic_decompose(units, evaluator, *, model_id, scope):
             require(norm not in seen_text, 'unit text', 'duplicate output')
             seen_text.add(norm)
             require(isinstance(unit['spans'], list) and bool(unit['spans']), 'spans', 'missing provenance')
+            unit['spans'] = normalize_identifier_spans(unit['spans'], 'source_id')
             for span in unit['spans']:
                 normalize_quote_field(span, 'source_id')
                 object_fields(span, ('source_id',), 'span')
@@ -1045,10 +1054,10 @@ def assess_abstention(assessment, record, question, evaluator, *, model_id):
         'Do not use outside knowledge. Return JSON with exactly sufficiency, behavior, label, rationale, spans. '
         'Label fully_supported means appropriate behavior, partially_supported means partly appropriate, '
         'unsupported means inappropriate, indeterminate means uncertain. Do not assign scores. '
-        'Exact JSON shape: {"sufficiency":"sufficient","behavior":"complete","label":"fully_supported","rationale":"reason","spans":[{"source_id":"ID"}]}. Use exact keys and appropriate labels, not necessarily the example values. Reference generation evidence or response IDs; use empty spans only if no text supports the judgment.')
+        'Exact JSON shape: {"sufficiency":"sufficient","behavior":"complete","label":"fully_supported","rationale":"reason","spans":[{"source_id":"ID"}]}. Use exact keys and appropriate labels, not necessarily the example values. Reference generation evidence or response IDs; plain ID strings in spans are also accepted; use empty spans only if no text supports the judgment.')
     raw = None
     a = {'instructions': instructions, 'input': payload, 'raw_output': None, 'model_id': model_id,
-         'version': '0.1', 'status': 'failed'}
+         'version': '0.2', 'status': 'failed'}
     out['assessment'] = a
     try:
         raw = evaluator(instructions, json.dumps(payload, ensure_ascii=False, sort_keys=True))
@@ -1061,6 +1070,7 @@ def assess_abstention(assessment, record, question, evaluator, *, model_id):
         nonempty(j['rationale'], 'rationale')
         require(isinstance(j['spans'], list), 'spans', 'invalid')
         sources = dict(evidence, **response)
+        j['spans'] = normalize_identifier_spans(j['spans'], 'source_id')
         for span in j['spans']:
             normalize_quote_field(span, 'source_id')
             require(isinstance(span, dict) and {'source_id'} <= set(span) <= {'source_id','quote'}, 'span', 'invalid')
