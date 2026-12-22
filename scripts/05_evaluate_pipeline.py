@@ -643,7 +643,25 @@ def semantic_decompose(units, evaluator, *, model_id, scope):
     return record
 
 
-EVALUATOR_API_VERSION = '0.1'
+EVALUATOR_API_VERSION = '0.2'
+
+
+def safe_provider_error(exc):
+    """Allowlisted metadata only; never persist arbitrary provider error text."""
+    status = getattr(exc, 'status_code', None)
+    status = status if type(status) is int and 400 <= status <= 599 else None
+    code = getattr(exc, 'code', None)
+    param = getattr(exc, 'param', None)
+    codes = ('invalid_request_error', 'invalid_api_key', 'model_not_found',
+             'rate_limit_exceeded', 'insufficient_quota', 'context_length_exceeded',
+             'server_error', 'invalid_value', 'unsupported_value')
+    params = ('input', 'model', 'instructions', 'text', 'text.format', 'max_output_tokens')
+    message = 'Evaluator request or output validation failed; inspect status and configuration.'
+    if status == 400 and param == 'input' and 'json_object' in str(exc).lower() and 'json' in str(exc).lower():
+        message = 'Provider rejected JSON-mode input; verify explicit JSON instruction.'
+    return {'http_status': status, 'code': code if code in codes else None,
+            'param': param if param in params else None, 'message': message}
+
 
 
 class OpenAIEvaluator:
@@ -664,10 +682,11 @@ class OpenAIEvaluator:
         self.client = client
 
     def __call__(self, instructions, payload):
+        transmitted_input = 'Return the result as JSON.\n\n' + payload
         record = {'version': EVALUATOR_API_VERSION, 'call_id': str(uuid.uuid4()),
                   'requested_model': self.model, 'actual_model': None,
                   'max_output_tokens': self.max_output_tokens, 'timeout': self.timeout,
-                  'instructions': instructions, 'input': payload, 'raw_output': None,
+                  'instructions': instructions, 'input': transmitted_input, 'raw_output': None,
                   'provider_status': None, 'termination_reason': None,
                   'response_id': None, 'usage': None, 'status': 'failed',
                   'error_type': None, 'started_at': utc_now(), 'api_attempts': 0}
@@ -676,7 +695,7 @@ class OpenAIEvaluator:
         try:
             record['api_attempts'] = 1
             response = self.client.responses.create(
-                model=self.model, instructions=instructions, input=payload,
+                model=self.model, instructions=instructions, input=transmitted_input,
                 max_output_tokens=self.max_output_tokens,
                 text={'format': {'type': 'json_object'}}, store=False)
             record.update(actual_model=getattr(response, 'model', None),
@@ -699,7 +718,7 @@ class OpenAIEvaluator:
             return record['raw_output']
         except Exception as exc:
             record['error_type'] = type(exc).__name__
-            # Provider exception messages may contain credentials or request details.
+            record['provider_error'] = safe_provider_error(exc)
             raise BenchmarkError('Evaluator API call failed; inspect call record') from None
         finally:
             record['elapsed_seconds'] = time.perf_counter() - start
@@ -1329,6 +1348,17 @@ def write_evaluation_report(output_dir):
              f"Evaluation ID: `{manifest['evaluation_id']}`", f"Source run: `{manifest['source_run_id']}`",
              f"Evaluator model: `{manifest['model_id']}`", f"Benchmark: `{manifest['source_manifest']['benchmark']['sha256']}`",
              f"Recorded: {manifest['recorded_count']} / {manifest['planned_count']}", '']
+    details = [json.loads(line) for line in (output_dir/'assessments.jsonl').read_text().splitlines()]
+    semantic_failures = [(d, {k:v for k,v in d['errors'].items() if k not in ('pipeline','efficiency')}) for d in details]
+    semantic_failures = [(d, errors) for d, errors in semantic_failures if errors]
+    lines += ['## Evaluation execution status', '',
+              f'Semantic assessment failures or incomplete assessments: {len(semantic_failures)} / {len(details)}.',
+              'Pipeline execution status is separate from semantic assessment status.', '']
+    if semantic_failures:
+        lines += ['**WARNING: Semantic assessment did not fully succeed. Unavailable metrics are not zero scores.**', '']
+        for d, errors in semantic_failures:
+            lines.append(f"- {d['question_id']} ({d['mode']}): {', '.join(k + ': ' + v for k,v in errors.items())}")
+        lines += ['', 'See assessments.jsonl and evaluator_calls.jsonl for details.', '']
     for mode, group in summary['modes'].items():
         lines += [f'## {mode}', '']
         for label, g in [('Overall',group['overall']), *group['categories'].items()]:
