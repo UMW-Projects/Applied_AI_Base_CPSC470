@@ -571,31 +571,45 @@ def assess_propositions(propositions, evidence, evaluator, *, model_id, scope, r
         object_fields(parsed, ('judgments',), 'assessment')
         require(set(parsed) == {'judgments'}, 'assessment', 'unexpected fields')
         require(isinstance(parsed['judgments'], list), 'judgments', 'expected list')
-        seen = set()
+        grouped = {pid: [] for pid in propositions}
+        issues = []
         for j in parsed['judgments']:
-            fields = {'proposition_id', 'label', 'rationale', 'spans'}
-            object_fields(j, fields, 'judgment')
-            require(set(j) == fields, 'judgment', 'unexpected fields')
-            pid = j['proposition_id']
-            require(isinstance(pid, str) and pid in propositions and pid not in seen,
-                    'proposition_id', 'unknown or duplicate ID')
-            seen.add(pid)
-            require(isinstance(j['label'], str) and j['label'] in SEMANTIC_LABELS,
-                    'label', 'unknown label')
-            nonempty(j['rationale'], 'rationale')
-            require(isinstance(j['spans'], list), 'spans', 'expected list')
-            j['spans'] = normalize_identifier_spans(j['spans'], 'evidence_id')
-            for span in j['spans']:
-                normalize_quote_field(span, 'evidence_id')
-                object_fields(span, ('evidence_id',), 'span')
-                require(set(span) <= {'evidence_id', 'quote'}, 'span', 'unexpected fields')
-                eid = span['evidence_id']
-                require(isinstance(eid, str) and eid in evidence, 'evidence_id', 'unknown ID')
-                span['quote'] = evidence[eid]
-            if j['label'] in ('fully_supported', 'partially_supported', 'contradicted'):
-                require(bool(j['spans']), 'spans', 'evidence required for this label')
-        require(seen == set(propositions), 'judgments', 'missing propositions')
-        record.update(status='completed', judgments=parsed['judgments'])
+            pid = j.get('proposition_id') if isinstance(j, dict) else None
+            if not isinstance(pid, str) or pid not in grouped:
+                issues.append({'proposition_id': None, 'reason': 'unknown or malformed proposition ID'})
+            else:
+                grouped[pid].append(j)
+        judgments = []
+        for pid, candidates in grouped.items():
+            try:
+                require(len(candidates) == 1, 'judgment', 'missing or duplicate proposition')
+                j = candidates[0]
+                fields = {'proposition_id', 'label', 'rationale', 'spans'}
+                object_fields(j, fields, 'judgment')
+                require(set(j) == fields, 'judgment', 'unexpected fields')
+                pid = j['proposition_id']
+                require(isinstance(pid, str) and pid in propositions,
+                        'proposition_id', 'unknown or duplicate ID')
+                require(isinstance(j['label'], str) and j['label'] in SEMANTIC_LABELS,
+                        'label', 'unknown label')
+                nonempty(j['rationale'], 'rationale')
+                require(isinstance(j['spans'], list), 'spans', 'expected list')
+                j['spans'] = normalize_identifier_spans(j['spans'], 'evidence_id')
+                for span in j['spans']:
+                    normalize_quote_field(span, 'evidence_id')
+                    object_fields(span, ('evidence_id',), 'span')
+                    require(set(span) <= {'evidence_id', 'quote'}, 'span', 'unexpected fields')
+                    eid = span['evidence_id']
+                    require(isinstance(eid, str) and eid in evidence, 'evidence_id', 'unknown ID')
+                    span['quote'] = evidence[eid]
+                if j['label'] in ('fully_supported', 'partially_supported', 'contradicted'):
+                    require(bool(j['spans']), 'spans', 'evidence required for this label')
+                judgments.append(j)
+            except BenchmarkError as exc:
+                issues.append({'proposition_id': pid, 'reason': str(exc)})
+                judgments.append({'proposition_id': pid, 'label': 'indeterminate',
+                                  'rationale': 'Invalid or missing evaluator judgment; see validation issues.', 'spans': []})
+        record.update(status='completed', judgments=judgments, validation_issues=issues)
     except Exception as exc:
         record['error'] = {'type': type(exc).__name__, 'message': str(exc)}
     return record
@@ -1435,6 +1449,18 @@ def validation_diagnostics(node, path='components'):
             yield from validation_diagnostics(node[key], path + '.' + key)
 
 
+def recovered_judgment_issues(node):
+    """Count recorded validation defects without traversing raw JSON strings."""
+    if isinstance(node, dict):
+        yield from node.get('validation_issues', [])
+        for key, value in node.items():
+            if key != 'validation_issues':
+                yield from recovered_judgment_issues(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from recovered_judgment_issues(value)
+
+
 def write_evaluation_report(output_dir):
     """Render persistent summary without calling the evaluator."""
     output_dir = Path(output_dir)
@@ -1457,6 +1483,12 @@ def write_evaluation_report(output_dir):
               f'Semantic assessment failures or incomplete assessments: {len(semantic_failures)} / {len(details)}.',
               'Pipeline execution status is separate from semantic assessment status.', '',
               f"Executions eligible despite partial external acquisition: {sum(d.get('quality_eligibility') == 'partial_external_acquisition' for d in details)}.", '']
+    recovered = [(d, list(recovered_judgment_issues(d['components']))) for d in details]
+    recovered = [(d, issues) for d, issues in recovered if issues]
+    lines += [f"Executions with recovered judgment validation defects: {len(recovered)} / {len(details)}.", '']
+    for d, issues in recovered:
+        lines.append(f"- {d['question_id']} ({d['mode']}): {len(issues)} validation defects; invalid expected judgments treated as indeterminate. See assessments.jsonl.")
+    if recovered: lines.append('')
     if semantic_failures:
         lines += ['**WARNING: Semantic assessment did not fully succeed. Unavailable metrics are not zero scores.**', '']
         for d, errors in semantic_failures:
