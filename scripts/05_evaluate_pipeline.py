@@ -736,6 +736,26 @@ class OpenAIEvaluator:
 
 
 
+def prepare_evidence_passages(units, *, model_id, scope):
+    """Use all deterministic passages, without model rewriting or exclusions."""
+    require(scope in ('retrieved', 'generation'), 'scope', 'invalid evidence scope')
+    source = [u for u in units['evidence'] if u['scope'] == scope]
+    out = {'version': '0.3', 'method': 'deterministic_passages', 'scope': scope,
+           'model_id': model_id, 'instructions': None, 'input': source,
+           'raw_output': None, 'status': 'failed', 'units': [], 'exclusions': [],
+           'error': None, 'semantic_accuracy_validated': False}
+    try:
+        require(not units.get('issues'), 'preliminary units', 'unresolved observation issues')
+        require(len({u['unit_id'] for u in source}) == len(source), 'source', 'duplicate identifiers')
+        for u in source:
+            nonempty(u['text'], 'unit text')
+        out.update(status='completed', units=[{'unit_id': u['unit_id'], 'text': u['text'],
+                   'spans': [{'source_id': u['unit_id'], 'quote': u['text']}]} for u in source])
+    except Exception as exc:
+        out['error'] = {'type': type(exc).__name__, 'message': str(exc)}
+    return out
+
+
 def assess_execution(record, question, evaluator, *, model_id):
     """Integrate provisional decomposition and two evidence-support assessments.
 
@@ -756,7 +776,8 @@ def assess_execution(record, question, evaluator, *, model_id):
         out.update(status='failed', reason='preliminary_unit_issues')
         return out
     for scope in ('retrieved', 'generation', 'response'):
-        d = semantic_decompose(units, evaluator, model_id=model_id, scope=scope)
+        d = (semantic_decompose(units, evaluator, model_id=model_id, scope=scope) if scope == "response"
+             else prepare_evidence_passages(units, model_id=model_id, scope=scope))
         out['decompositions'][scope] = d
         if d['status'] != 'completed':
             out.update(status='failed', reason='decomposition:'+scope)
@@ -1126,7 +1147,7 @@ def assess_retrieval_after_failure(record, question, evaluator, *, model_id):
     units=prepare_evaluation_units(record)
     out={'status':'failed','question_id':question['question_id'],'preliminary_units':units,'decompositions':{},'assessments':{}}
     if any('internal_contexts' in issue or 'external_contexts' in issue for issue in units['issues']): return out
-    d=semantic_decompose(units,evaluator,model_id=model_id,scope='retrieved'); out['decompositions']['retrieved']=d
+    d=prepare_evidence_passages(units,model_id=model_id,scope='retrieved'); out['decompositions']['retrieved']=d
     if d['status']!='completed': return out
     facts={f['fact_id']:f['description'] for f in question['required_facts']}
     evidence={u['unit_id']:u['text'] for u in units['evidence'] if u['scope']=='retrieved'}
