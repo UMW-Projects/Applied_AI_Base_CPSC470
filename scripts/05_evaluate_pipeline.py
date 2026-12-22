@@ -772,6 +772,28 @@ def prepare_evidence_passages(units, *, model_id, scope):
     return out
 
 
+def quality_execution_eligible(record):
+    """Permit measured acquisition limitations, not compromised controls."""
+    if record.get('status') == 'completed':
+        return True
+    if record.get('status') != 'degraded_retrieval' or record.get('exception_type') is not None:
+        return False
+    try:
+        overrides = record['environment_overrides']
+        if overrides != mode_environment(record['mode']): return False
+        if inspect_execution(record['result'], overrides) != ('degraded_retrieval', ['external_acquisition_limited']): return False
+        if record.get('integrity_issues') != ['external_acquisition_limited']: return False
+        debug = record['result']['debug']; cfg = debug['configuration']; integ = debug['execution_integrity']
+        x = integ['external_retrieval']; g = integ['generation']; states = debug['pipeline_states']
+        if x.get('status') != 'partial_success' or x.get('search_status') != 'success' or g.get('status') != 'success': return False
+        if 'top_k' in record['pipeline_kwargs'] and cfg.get('top_k') != record['pipeline_kwargs']['top_k']: return False
+        if not all(isinstance(states.get(k), list) for k in ('internal_contexts','external_contexts','selected_contexts')): return False
+        if not cfg['internal_retrieval_enabled'] and states['internal_contexts']: return False
+        return bool(states['external_contexts'] and states['selected_contexts'])
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def assess_execution(record, question, evaluator, *, model_id):
     """Integrate provisional decomposition and two evidence-support assessments.
 
@@ -783,7 +805,7 @@ def assess_execution(record, question, evaluator, *, model_id):
            'question_id': record['question_id'], 'mode': record['mode'],
            'model_id': model_id, 'status': 'skipped', 'reason': None,
            'decompositions': {}, 'assessments': {}, 'semantic_accuracy_validated': False}
-    if record['status'] != 'completed':
+    if not quality_execution_eligible(record):
         out['reason'] = 'execution_not_completed'
         return out
     units = prepare_evaluation_units(record)
@@ -1001,7 +1023,7 @@ def assess_abstention(assessment, record, question, evaluator, *, model_id):
     """Provisional behavior assessment against generation evidence, not corpus assumptions."""
     out = {'status': 'unavailable', 'score': None, 'assessment': None,
            'semantic_accuracy_validated': False, 'provisional': True}
-    if record.get('status') != 'completed' or assessment.get('status') not in ('completed','partial'):
+    if not quality_execution_eligible(record) or assessment.get('status') not in ('completed','partial'):
         return out
     require(assessment['execution_id'] == record['execution_id'], 'execution', 'record mismatch')
     require(assessment['question_id'] == record['question_id'] == question['question_id'] and
@@ -1069,7 +1091,7 @@ def assess_response_quality(assessment, record, question, evaluator, *, model_id
            'mode': record['mode'], 'model_id': model_id, 'status': 'unavailable',
            'metrics': dict.fromkeys(names), 'components': {}, 'errors': {},
            'semantic_accuracy_validated': False, 'provisional': True}
-    if record['status'] != 'completed' or assessment['status'] not in ('completed','partial'):
+    if not quality_execution_eligible(record) or assessment['status'] not in ('completed','partial'):
         return out
     jobs = (
         ('accuracy_completeness', lambda: assess_accuracy_completeness(assessment, question, evaluator, model_id=model_id, partial_fact_ids=partial_fact_ids, authoritative_entries=authoritative_entries), ('accuracy','completeness')),
@@ -1156,7 +1178,7 @@ def retrieval_failure_eligible(record):
 
 
 def assess_retrieval_after_failure(record, question, evaluator, *, model_id):
-    require(record['status']=='completed' or retrieval_failure_eligible(record),'retrieval','downstream failure not confirmed')
+    require(quality_execution_eligible(record) or retrieval_failure_eligible(record),'retrieval','downstream failure not confirmed')
     require(record['question_id']==question['question_id'] and record['question']==question['question'],'question','benchmark mismatch')
     units=prepare_evaluation_units(record)
     out={'status':'failed','question_id':question['question_id'],'preliminary_units':units,'decompositions':{},'assessments':{}}
@@ -1171,7 +1193,7 @@ def assess_retrieval_after_failure(record, question, evaluator, *, model_id):
 
 
 def metric_eligible(row, name):
-    return row['pipeline_status']=='completed' or (name in ('coverage','relevance') and row['pipeline_status'] in ('failed','incomplete_generation') and row.get('retrieval_integrity_confirmed') is True)
+    return row['pipeline_status']=='completed' or (row['pipeline_status']=='degraded_retrieval' and row.get('quality_integrity_confirmed') is True) or (name in ('coverage','relevance') and row['pipeline_status'] in ('failed','incomplete_generation') and row.get('retrieval_integrity_confirmed') is True)
 
 
 def aggregate_performance(rows):
@@ -1332,7 +1354,10 @@ def evaluate_observations(run_dir, benchmark_path, output_dir, evaluator, *, mod
                         append(calls,call)
                 try: row['efficiency']=measure_operational_efficiency(record,pricing=pricing)
                 except Exception as exc: detail['errors']['efficiency']=type(exc).__name__
-                if record['status']=='completed':
+                if quality_execution_eligible(record):
+                    if record['status']=='degraded_retrieval':
+                        row['quality_integrity_confirmed']=True
+                        detail['quality_eligibility']='partial_external_acquisition'
                     try:
                         initial=assess_execution(record,q,invoke,model_id=model_id)
                         detail['components']['initial']=initial
@@ -1420,7 +1445,8 @@ def write_evaluation_report(output_dir):
     semantic_failures = [(d, errors) for d, errors in semantic_failures if errors]
     lines += ['## Evaluation execution status', '',
               f'Semantic assessment failures or incomplete assessments: {len(semantic_failures)} / {len(details)}.',
-              'Pipeline execution status is separate from semantic assessment status.', '']
+              'Pipeline execution status is separate from semantic assessment status.', '',
+              f"Executions eligible despite partial external acquisition: {sum(d.get('quality_eligibility') == 'partial_external_acquisition' for d in details)}.", '']
     if semantic_failures:
         lines += ['**WARNING: Semantic assessment did not fully succeed. Unavailable metrics are not zero scores.**', '']
         for d, errors in semantic_failures:
