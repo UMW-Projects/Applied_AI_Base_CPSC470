@@ -722,6 +722,7 @@ class OpenAIEvaluator:
         require(type(timeout) in (int, float) and 0 < timeout < float('inf'),
                 'timeout', 'positive finite timeout required')
         self.model = model
+        self.reasoning_effort = "none" if model == "gpt-6-luna" else None
         self.max_output_tokens = max_output_tokens
         self.timeout = timeout
         self.calls = []
@@ -734,6 +735,7 @@ class OpenAIEvaluator:
         transmitted_input = 'Return the result as JSON.\n\n' + payload
         record = {'version': EVALUATOR_API_VERSION, 'call_id': str(uuid.uuid4()),
                   'requested_model': self.model, 'actual_model': None,
+                  'reasoning_effort': self.reasoning_effort,
                   'max_output_tokens': self.max_output_tokens, 'timeout': self.timeout,
                   'instructions': instructions, 'input': transmitted_input, 'raw_output': None,
                   'provider_status': None, 'termination_reason': None,
@@ -746,6 +748,8 @@ class OpenAIEvaluator:
             response = self.client.responses.create(
                 model=self.model, instructions=instructions, input=transmitted_input,
                 max_output_tokens=self.max_output_tokens,
+                **({'reasoning': {'effort': self.reasoning_effort}}
+                   if self.reasoning_effort is not None else {}),
                 text={'format': {'type': 'json_object'}}, store=False)
             record.update(actual_model=getattr(response, 'model', None),
                           provider_status=getattr(response, 'status', None),
@@ -1347,7 +1351,7 @@ def evaluate_observations(run_dir, benchmark_path, output_dir, evaluator, *, mod
                 'source_run_id': observations['manifest']['run_id'], 'source_manifest': observations['manifest'],
                 'source_hashes': {n: hashlib.sha256((run_dir/n).read_bytes()).hexdigest() for n in ('manifest.json','executions.jsonl')},
                 'software': software_provenance(), 'model_id': model_id, 'pricing': pricing,
-                'evaluator_configuration': {k: getattr(evaluator,k,None) for k in ('max_output_tokens','timeout')},
+                'evaluator_configuration': {k: getattr(evaluator,k,None) for k in ('max_output_tokens','timeout','reasoning_effort')},
                 'reference_packet_sha256': packet_hash, 'reference_packet': packet if reference_path else None,
                 'warnings': observations['warnings'], 'planned_count': len(observations['records']),
                 'recorded_count': 0, 'provisional': True, 'semantic_accuracy_validated': False}

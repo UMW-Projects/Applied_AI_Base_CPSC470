@@ -1311,6 +1311,13 @@ def format_prompt_context(c):
 """
 
 
+def _generation_encoding(model):
+    configured = os.getenv("GENERATION_TOKENIZER")
+    if configured:
+        return tiktoken.get_encoding(configured)
+    return tiktoken.encoding_for_model(model)
+
+
 def select_prompt_contexts(contexts, model, token_budget):
     """Select complete formatted chunks within a token budget."""
 
@@ -1318,7 +1325,7 @@ def select_prompt_contexts(contexts, model, token_budget):
         raise ValueError("Context token budget must be positive")
 
     try:
-        encoding = tiktoken.encoding_for_model(model)
+        encoding = _generation_encoding(model)
     except KeyError as exc:
         raise ValueError(
             f"No recognized tokenizer for generation model: {model}"
@@ -1406,7 +1413,7 @@ def assess_prompt_capacity(
         )
 
     try:
-        encoding = tiktoken.encoding_for_model(model)
+        encoding = _generation_encoding(model)
     except KeyError as exc:
         raise ValueError(
             f"No recognized tokenizer for generation model: {model}"
@@ -1661,6 +1668,11 @@ def generate_grounded_response(
         "external_retrieval_enabled": external_enabled,
         "external_persistence_enabled": _env_bool("EXTERNAL_PERSISTENCE_ENABLED", False),
     }
+
+    configuration["generation_tokenizer"] = os.getenv("GENERATION_TOKENIZER") or None
+    configuration["generation_reasoning_effort"] = (
+        "none" if configuration["generation_model"] == "gpt-6-luna" else None
+    )
 
     if not 0 <= configuration["temperature"] <= 2:
         raise ValueError(
@@ -2106,6 +2118,8 @@ def generate_grounded_response(
                 resp = client.responses.create(
                     model=model,
                     input=messages,
+                    **({"reasoning": {"effort": configuration["generation_reasoning_effort"]}}
+                       if configuration["generation_reasoning_effort"] is not None else {}),
                     text={"format": {"type": "json_object"}},
                     temperature=configuration["temperature"],
                     max_output_tokens=configuration[
@@ -2142,6 +2156,8 @@ def generate_grounded_response(
                 chat_resp = client.chat.completions.create(
                     model=model,
                     messages=messages,
+                    **({"reasoning_effort": configuration["generation_reasoning_effort"]}
+                       if configuration["generation_reasoning_effort"] is not None else {}),
                     response_format={"type": "json_object"},
                     temperature=configuration["temperature"],
                     max_completion_tokens=configuration[
