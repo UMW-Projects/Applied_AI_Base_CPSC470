@@ -1,6 +1,7 @@
 """CPSC 470 evaluation instrument — development checkpoint 10.5.8b.
 Stage 1: controlled pipeline execution and persistent observations.
 Stage 2: provisional performance evaluation and reporting.
+Instrument revision: selected evidence coverage (course-wide).
 """
 import argparse
 import hashlib
@@ -12,6 +13,8 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 from pathlib import Path
 from collections import Counter
+
+INSTRUMENT_VERSION = '10.5.8b+selected-coverage.1'
 
 MODES = ('internal_only', 'external_only', 'combined')
 CATEGORIES = {'DK', 'KS', 'EK', 'IK'}
@@ -1220,8 +1223,97 @@ def assess_retrieval_after_failure(record, question, evaluator, *, model_id):
     return out
 
 
+def selected_coverage_eligible(record):
+    """Assess selection after a confirmed downstream failure only when recorded."""
+    if quality_execution_eligible(record):
+        return True
+    if not retrieval_failure_eligible(record):
+        return False
+    try:
+        debug = record['result']['debug']
+        selection = debug['execution_integrity']['context_selection']
+        states = debug['pipeline_states']
+        return (selection.get('status') in ('complete_inclusion', 'partial_inclusion')
+                and isinstance(states.get('selected_contexts'), list)
+                and bool(states['selected_contexts'])
+                and isinstance(states.get('augmented_prompt'), list)
+                and bool(states['augmented_prompt']))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def assess_selected_evidence_coverage(record, question, evaluator, *, model_id,
+                                      partial_fact_ids=()):
+    """Measure required-fact support in selected context, independently of the answer.
+
+    Reuse the retrieval-coverage rubric, exact passage provenance and uncertainty
+    handling. A confirmed empty selection supplies no evidence; a missing or
+    unconfirmed selection is unavailable, not zero. No provider call is needed
+    for a confirmed empty selection. Selection is a pre-generation measurement,
+    not proof that the provider received or used the context.
+    """
+    require(record['question_id'] == question['question_id'] and
+            record['question'] == question['question'], 'question', 'benchmark mismatch')
+    facts = {f['fact_id']: f['description'] for f in question['required_facts']}
+    out = {'status': 'unavailable', 'question_id': question['question_id'],
+           'execution_id': record['execution_id'], 'mode': record['mode'],
+           'model_id': model_id, 'scope': 'generation', 'reason': None,
+           'selected_coverage': score_judgments({}, facts, partial_ids=partial_fact_ids),
+           'preliminary_units': None, 'assessment': None,
+           'semantic_accuracy_validated': False, 'provisional': True}
+    if not selected_coverage_eligible(record):
+        out['reason'] = 'selection_integrity_unconfirmed'
+        return out
+    try:
+        debug = record['result']['debug']
+        states = debug['pipeline_states']
+        selection = debug['execution_integrity']['context_selection']
+        selected = states.get('selected_contexts')
+        require(isinstance(selected, list), 'selection', 'missing or invalid selected contexts')
+        status = selection.get('status')
+        require(status in ('complete_inclusion', 'partial_inclusion', 'no_retrieved_contexts', 'no_contexts_fit'),
+                'selection', 'selection not confirmed')
+        require(type(selection.get('included_chunks')) is int and
+                selection['included_chunks'] == len(selected), 'selection', 'included count mismatch')
+        if selected:
+            require(status in ('complete_inclusion', 'partial_inclusion'), 'selection', 'nonempty selection status mismatch')
+        else:
+            require(status in ('no_retrieved_contexts', 'no_contexts_fit'), 'selection', 'empty selection status mismatch')
+        # Scope-specific validity: response extraction and retrieved passages are
+        # not inputs to this metric. Keep the original provenance IDs and paths.
+        units = prepare_evaluation_units(record)
+        issues = [issue for issue in units['issues']
+                  if 'selected_contexts' in issue or issue == 'response_unavailable']
+        scoped = dict(units, evidence=[u for u in units['evidence'] if u['scope'] == 'generation'],
+                      issues=issues, response_candidates=[], citations=[])
+        out['preliminary_units'] = scoped
+        passages = prepare_evidence_passages(scoped, model_id=model_id, scope='generation')
+        out['decomposition'] = passages
+        require(passages['status'] == 'completed', 'selection', 'invalid selected evidence')
+        evidence = {u['unit_id']: u['text'] for u in passages['units']}
+        if not evidence:
+            require(not selected, 'selection', 'nonempty contexts produced no evidence')
+            assessment = {'status': 'completed', 'scope': 'generation',
+                          'model_id': model_id, 'semantic_version': SEMANTIC_VERSION,
+                          'method': 'confirmed_empty_selection', 'judgments': [
+                              {'proposition_id': fid, 'label': 'unsupported',
+                               'rationale': 'No selected evidence.', 'spans': []} for fid in facts]}
+        else:
+            assessment = assess_propositions(facts, evidence, evaluator,
+                                             model_id=model_id, scope='generation')
+        out['assessment'] = assessment
+        out['selected_coverage'] = score_judgments(assessment, facts, partial_ids=partial_fact_ids)
+        out['status'] = ('completed' if out['selected_coverage']['status'] != 'unavailable' else 'failed')
+        if out['status'] == 'failed':
+            out['reason'] = 'selected_evidence_assessment_failed'
+    except (BenchmarkError, KeyError, TypeError, AttributeError) as exc:
+        out.update(status='failed', reason='invalid_selection_observation',
+                   error={'type': type(exc).__name__, 'message': str(exc)})
+    return out
+
+
 def metric_eligible(row, name):
-    return row['pipeline_status']=='completed' or (row['pipeline_status']=='degraded_retrieval' and row.get('quality_integrity_confirmed') is True) or (name in ('coverage','relevance') and row['pipeline_status'] in ('failed','incomplete_generation') and row.get('retrieval_integrity_confirmed') is True)
+    return row['pipeline_status']=='completed' or (row['pipeline_status']=='degraded_retrieval' and row.get('quality_integrity_confirmed') is True) or (name in ('coverage','relevance') and row['pipeline_status'] in ('failed','incomplete_generation') and row.get('retrieval_integrity_confirmed') is True) or (name == 'selected_coverage' and row['pipeline_status'] in ('failed','incomplete_generation') and row.get('selection_integrity_confirmed') is True)
 
 
 def aggregate_performance(rows):
@@ -1229,7 +1321,7 @@ def aggregate_performance(rows):
     import math
     from collections import Counter
     from statistics import mean, median
-    names = ('coverage','relevance','accuracy','completeness','grounding','citation_accuracy','appropriate_abstention')
+    names = ('coverage','selected_coverage','relevance','accuracy','completeness','grounding','citation_accuracy','appropriate_abstention')
     seen = set()
     for r in rows:
         key = (r['mode'], r['question_id'])
@@ -1284,7 +1376,7 @@ def compare_performance(baseline, modified, *, baseline_protocol, modified_proto
     b = {(r['mode'], r['question_id']): r for r in modified}
     common = a.keys() & b.keys()
     require(all(a[k]['category']==b[k]['category'] for k in common), 'comparison', 'category mismatch')
-    names = ('coverage','relevance','accuracy','completeness','grounding','citation_accuracy','appropriate_abstention')
+    names = ('coverage','selected_coverage','relevance','accuracy','completeness','grounding','citation_accuracy','appropriate_abstention')
     def summarize(keys):
         out = {'baseline_questions':sorted(k[1] for k in keys if k in a), 'modified_questions':sorted(k[1] for k in keys if k in b), 'quality':{}}
         for name in names:
@@ -1350,7 +1442,8 @@ def evaluate_observations(run_dir, benchmark_path, output_dir, evaluator, *, mod
     manifest = {'evaluation_id': str(uuid.uuid4()), 'status': 'running', 'started_at': utc_now(),
                 'source_run_id': observations['manifest']['run_id'], 'source_manifest': observations['manifest'],
                 'source_hashes': {n: hashlib.sha256((run_dir/n).read_bytes()).hexdigest() for n in ('manifest.json','executions.jsonl')},
-                'software': software_provenance(), 'model_id': model_id, 'pricing': pricing,
+                'software': software_provenance(), 'instrument_version': INSTRUMENT_VERSION,
+                'model_id': model_id, 'pricing': pricing,
                 'evaluator_configuration': {k: getattr(evaluator,k,None) for k in ('max_output_tokens','timeout','reasoning_effort')},
                 'reference_packet_sha256': packet_hash, 'reference_packet': packet if reference_path else None,
                 'warnings': observations['warnings'], 'planned_count': len(observations['records']),
@@ -1420,6 +1513,19 @@ def evaluate_observations(run_dir, benchmark_path, output_dir, evaluator, *, mod
                             row['metrics'].update({k:result[k] for k in ('coverage','relevance') if result[k] is not None})
                             if result['status']!='completed': detail['errors']['retrieval']=result['status']
                         except Exception as exc: detail['errors']['retrieval']=type(exc).__name__
+                # This pre-generation metric does not depend on response decomposition
+                # or the success of any other evaluator call.
+                if selected_coverage_eligible(record):
+                    try:
+                        selected = assess_selected_evidence_coverage(record,q,invoke,model_id=model_id)
+                        detail['components']['selected_coverage'] = selected
+                        row['metrics']['selected_coverage'] = selected['selected_coverage']
+                        if selected['status'] == 'completed':
+                            row['selection_integrity_confirmed'] = True
+                        else:
+                            detail['errors']['selected_coverage'] = selected['status']
+                    except Exception as exc:
+                        detail['errors']['selected_coverage'] = type(exc).__name__
                 append(assessments,detail); append(scores,row); rows.append(row)
                 manifest['recorded_count']=len(rows); write_manifest(output_dir/'evaluation_manifest.json',manifest)
         summary=aggregate_performance(rows)
@@ -1448,7 +1554,7 @@ def validation_diagnostics(node, path='components'):
     for key in ('decompositions', 'assessments', 'components', 'assessment', 'initial',
                 'retrieval_recovery', 'retrieval_initial', 'retrieval', 'response', 'batches',
                 'retrieved', 'generation', 'evidence_coverage', 'grounding', 'accuracy',
-                'completeness', 'citation_accuracy', 'appropriate_abstention', 'relevance_assessment'):
+                'completeness', 'citation_accuracy', 'appropriate_abstention', 'relevance_assessment', 'selected_coverage', 'decomposition'):
         if key in node:
             yield from validation_diagnostics(node[key], path + '.' + key)
 
@@ -1479,6 +1585,7 @@ def write_evaluation_report(output_dir):
     lines = ['# CPSC 470 performance evaluation', '', '**Provisional — semantic accuracy not validated.**', '',
              f"Evaluation ID: `{manifest['evaluation_id']}`", f"Source run: `{manifest['source_run_id']}`",
              f"Evaluator model: `{manifest['model_id']}`", f"Benchmark: `{manifest['source_manifest']['benchmark']['sha256']}`",
+             f"Instrument revision: `{manifest.get('instrument_version', 'legacy')}`",
              f"Recorded: {manifest['recorded_count']} / {manifest['planned_count']}", '']
     details = [json.loads(line) for line in (output_dir/'assessments.jsonl').read_text().splitlines()]
     semantic_failures = [(d, {k:v for k,v in d['errors'].items() if k not in ('pipeline','efficiency')}) for d in details]
@@ -1512,7 +1619,7 @@ def write_evaluation_report(output_dir):
                 if name=='cost': name += ' ('+str(m.get('currency') or 'unpriced')+')'
                 lines.append(f"| {name} | {fmt(m.get('mean'))} | {fmt(m.get('median'))} | {fmt(m.get('p95'))} | {fmt(m.get('total'))} | {m['missing']} |")
             lines.append('')
-    lines += ['## Limitations', '', 'Semantic scores are provisional. Unavailable is not zero. Operational statistics include failures. P95 uses nearest rank. Costs are estimates, not bills.', '', summary['comparison_warning'], '']
+    lines += ['## Metric definitions', '', '`coverage`: benchmark required-fact support in retrieved evidence. `selected_coverage`: the same required-fact support rubric applied only to selected generation contexts. Both use the full benchmark fact denominator, not the number of chunks. A confirmed empty selection scores zero; an unconfirmed selection is unavailable. Selected coverage does not establish that the provider received or used the evidence. Evaluator calls are not included in pipeline operational costs.', '', '## Limitations', '', 'Semantic scores are provisional. Unavailable is not zero. Operational statistics include failures. P95 uses nearest rank. Costs are estimates, not bills.', '', summary['comparison_warning'], '']
     with (output_dir/'report.md').open('x', encoding='utf-8') as stream: stream.write('\n'.join(lines))
 
 
@@ -1601,12 +1708,12 @@ def availability_report(evaluation_dir, benchmark_path, inventory_path, output_p
         if r['mode']!='internal_only' or r['question_id'] not in inventory['questions']:
             results.append({'question_id':r['question_id'],'mode':r['mode'],'category':r['category'],'status':'unavailable','reason':'no applicable independent inventory'}); continue
         facts=inventory['questions'][r['question_id']]
-        results.append({'question_id':r['question_id'],'mode':r['mode'],'category':r['category'],'metrics':{k:availability_adjusted_score(r['metrics'].get(k) if metric_eligible(r,k) else None,facts) for k in ('coverage','completeness')}})
+        results.append({'question_id':r['question_id'],'mode':r['mode'],'category':r['category'],'metrics':{k:availability_adjusted_score(r['metrics'].get(k) if metric_eligible(r,k) else None,facts) for k in ('coverage','selected_coverage','completeness')}})
     result={'evaluation_id':m['evaluation_id'],'inventory':inventory,'inventory_sha256':hashlib.sha256(Path(inventory_path).read_bytes()).hexdigest(),'provisional':True,'warning':'Reviewer attestation and snapshot identity are not independently certified. Absolute scores unchanged. Unknown availability prevents adjusted scoring.','results':results}
     adjusted_rows=[dict(question_id=r['question_id'], mode=r['mode'], category=r['category'], pipeline_status='completed', metrics=r.get('metrics',{})) for r in results if r['mode']=='internal_only']
     aggregated=aggregate_performance(adjusted_rows)['modes'].get('internal_only',{})
     def select(group):
-        return {k:group['quality'][k] for k in ('coverage','completeness')}
+        return {k:group['quality'][k] for k in ('coverage','selected_coverage','completeness')}
     result['aggregate']={'overall':select(aggregated['overall']), 'categories':{k:select(v) for k,v in aggregated['categories'].items()}} if aggregated else {}
     result['aggregate_scope']='Internal-only observations; eligibility and failure handling inherited from individual adjusted scores.'
     target=Path(output_path)
