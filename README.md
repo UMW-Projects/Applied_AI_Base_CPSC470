@@ -227,7 +227,8 @@ PINECONE_INDEX=cpsc-470-team-N
 PINECONE_CLOUD=aws
 PINECONE_REGION=us-east-1
 OPENAI_EMBED_MODEL=text-embedding-3-small
-OPENAI_MODEL=gpt-4.1-mini
+OPENAI_MODEL=gpt-6-luna
+GENERATION_TOKENIZER=o200k_base
 ```
 
 Replace `N` with your assigned team number (1–5).
@@ -352,7 +353,8 @@ during initial application setup.
 | `PINECONE_CLOUD` | Pinecone cloud provider | `aws` |
 | `PINECONE_REGION` | Pinecone cloud region | `us-east-1` |
 | `OPENAI_EMBED_MODEL` | Embedding model | `text-embedding-3-small` |
-| `OPENAI_MODEL` | Answer generation model | `gpt-4.1-mini` |
+| `OPENAI_MODEL` | Answer generation model | `gpt-6-luna` |
+| `GENERATION_TOKENIZER` | Generation token budgeting | `o200k_base` |
 
 The application also supports the following optional environment
 variables. These are not required for initial application setup.
@@ -364,7 +366,7 @@ variables. These are not required for initial application setup.
 | `SERPAPI_KEY` | Alternate SerpAPI key variable | None |
 | `ENABLE_SERPAPI_SEARCH` | Enables automatic live web search | `true` |
 | `SERPAPI_MAX_RESULTS` | Number of live search results | `3` |
-| `SERPAPI_QUERY_TEMPLATE` | Live-search query pattern | `{query} critical infrastructure cybersecurity energy sector` |
+| `SERPAPI_QUERY_TEMPLATE` | Live-search query pattern | `{query} telecommunications cybersecurity federal regulatory policy` |
 | `PINECONE_ID_STRATEGY` | Strategy for live web chunk identifiers | `url` |
 
 The baseline configuration should remain unchanged unless
@@ -398,14 +400,41 @@ python -m scripts.04_query_bot --q "What federal cybersecurity requirements appl
 
 ## Testing and Evaluation
 
+The course uses a two-stage experimental evaluation instrument,
+implemented in `scripts/05_evaluate_pipeline.py`.
+
+- Stage 1 executes benchmark questions and preserves pipeline
+  observations.
+- Stage 2 evaluates the saved observations and produces
+  performance measurements and reports.
+
+Verify the supplied benchmark without invoking live services:
+
 ```bash
-python -m scripts.05_eval_grounding
+python scripts/05_evaluate_pipeline.py \
+  --benchmark data/benchmark/CPSC470_Benchmark_1.0.0.json \
+  --validate-only
 ```
 
-This runs sample questions and writes results to
-`data/eval_results.jsonl`.
+The benchmark contains 40 questions. The full execution plan
+covers three retrieval modes, for 120 executions.
 
-Evaluation will be performed as part of the course research work.
+To inspect the full execution plan without invoking live services:
+
+```bash
+python scripts/05_evaluate_pipeline.py \
+  --benchmark data/benchmark/CPSC470_Benchmark_1.0.0.json \
+  --plan-only --top-k 8
+```
+
+Live execution and evaluation may incur API charges.
+Follow the instructions in the relevant experiment directory
+before conducting live evaluations.
+
+The benchmark and evaluation instrument are controlled experimental
+resources and must remain unchanged during Experiments 1–3.
+
+See [Research Experiments](experiments/README.md).
 
 # Corpus and Pinecone Maintenance
 
@@ -426,9 +455,9 @@ python -m scripts.02_prepare_corpus
 This script extracts text from the PDF documents, prepares text
 chunks, and writes them to `data/critical_infra_corpus.jsonl`.
 
-The repository may intentionally contain no source PDFs at the
-beginning of a research cycle. Source selection and corpus
-construction are part of the course research work.
+The repository contains the instructor-provided baseline source
+documents. Each team will use these documents to initialize its
+own knowledge base before undertaking experimental modifications.
 
 ## Upload the Corpus to Pinecone
 
@@ -439,8 +468,9 @@ Pinecone index:
 python -m scripts.03_index_pinecone --chunks data/critical_infra_corpus.jsonl --reset
 ```
 
-**Warning:** The `--reset` option deletes existing content from
-the selected Pinecone index before uploading the current corpus.
+**Warning:** The `--reset` option deletes existing vectors in
+the selected namespace of the target Pinecone index before
+uploading the current corpus.
 
 Before running this command:
 
@@ -451,6 +481,10 @@ Before running this command:
   team's research objectives.
 
 ## Add Web Sources to Pinecone
+
+This optional capability is not part of the instructor-defined
+baseline knowledge-base initialization procedure. Use it only
+when appropriate to an approved research modification.
 
 To ingest a web source, run:
 
@@ -473,9 +507,13 @@ python -m scripts.06_ingest_web_sources --url https://example.gov/example-page -
 ├── app/
 ├── data/
 ├── docs/
+├── experiments/
+├── image/
+├── runs/                 # Local, Git-ignored
 ├── scripts/
 ├── config.py
 ├── control_families.py
+├── metadata_utils.py
 ├── requirements.txt
 ├── streamlit_app.py
 └── README.md
@@ -483,19 +521,21 @@ python -m scripts.06_ingest_web_sources --url https://example.gov/example-page -
 
 | Path | Purpose |
 |---|---|
-| `app/` | Core application code for retrieval and answer generation. |
+| `app/` | Core application code. |
 | `app/rag.py` | Main retrieval-augmented generation pipeline. |
-| `app/control_families.py` | Control-family keyword detection. |
-| `control_families.py` | Duplicate top-level control-family helper used by scripts. |
-| `data/` | Local corpus and source files. |
-| `data/pdf/` | PDF source documents used to build the corpus. |
-| `data/critical_infra_corpus.jsonl` | Extracted text chunks used for retrieval. |
-| `scripts/` | Command-line maintenance and workflow scripts. |
+| `control_families.py` | Control-family keyword detection. |
+| `metadata_utils.py` | Metadata processing utilities. |
+| `data/pdf/` | Instructor-provided PDF source documents and metadata. |
+| `data/benchmark/` | Controlled benchmark dataset. |
+| `data/critical_infra_corpus.jsonl` | Generated local corpus, excluded from Git. |
+| `scripts/` | Corpus preparation, indexing, query, and evaluation scripts. |
+| `experiments/` | Technical instructions and documentation for the four research experiments. |
+| `runs/` | Local experimental run artifacts, excluded from Git. |
 | `streamlit_app.py` | Browser-based user interface. |
 | `config.py` | Environment loading helpers. |
-| `requirements.txt` | Python libraries required by the application. |
-| `docs/` | End-user and maintainer documentation. |
-| `README.md` | Project overview and operating instructions. |
+| `requirements.txt` | Required Python libraries. |
+| `docs/` | Documentation index and historical reference material. |
+| `README.md` | Project overview and student operating instructions. |
 
 # Common Tasks
 
@@ -672,13 +712,15 @@ independently without interfering with other teams.
 
 # More Documentation
 
-Start with [docs/README.md](docs/README.md).
+The Research Briefs provided in Canvas are the authoritative
+descriptions of the research assignments.
 
-Recommended reading order:
+Course-specific technical resources:
 
-1.  [Getting Started](docs/getting-started.md)
-2.  [Configuration](docs/configuration.md)
-3.  [First Run](docs/first-run.md)
-4.  [Daily Usage](docs/daily-usage.md)
-5.  [Troubleshooting](docs/troubleshooting.md)
-6.  [Developer Guide](docs/developer-guide.md)
+- [Research Experiments](experiments/README.md)
+- [Research Data](data/README.md)
+- [Documentation Index](docs/README.md)
+
+Historical application documentation is retained in
+the docs/ directory but should not be treated as current
+course instructions without instructor confirmation.

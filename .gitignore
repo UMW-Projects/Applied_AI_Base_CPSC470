@@ -156,3 +156,6 @@ data/critical_infra_corpus.jsonl
 # Keep the data directory structure
 !data/README.md
 !data/pdf/.gitkeep
+
+# Generated experimental run artifacts
+/runs/
