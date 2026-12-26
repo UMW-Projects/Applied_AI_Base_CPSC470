@@ -718,6 +718,7 @@ descriptions of the research assignments.
 Course-specific technical resources:
 
 - [Research Experiments](experiments/README.md)
+- [Research Environment Guide](docs/research-environment.md)
 - [Research Data](data/README.md)
 - [Documentation Index](docs/README.md)
 

@@ -8,6 +8,7 @@ cybersecurity as the course use case.
 
 - [Repository README](../README.md)
 - [Research Experiments](../experiments/README.md)
+- [Research Environment Guide](research-environment.md)
 - [Research Data](../data/README.md)
 
 Students should follow the Research Briefs provided in
