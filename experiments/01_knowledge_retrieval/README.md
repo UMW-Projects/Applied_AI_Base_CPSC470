@@ -150,7 +150,7 @@ A finished evaluation and all identity/hash checks should be consistent; an asse
 
 Review the Research Brief, including the instructor baseline findings and instructions for interpreting metric statuses. Examine representative retrieved evidence and answers, not just aggregate scores.
 
-- Evidence coverage and response completeness are principal quality measures.
+- Retrieved evidence coverage, selected evidence coverage and response completeness are principal quality measures. Examine these measurements together to investigate whether relevant knowledge was retrieved, selected for inclusion in the augmented prompt, and reflected in the generated response. Recognize that independently produced semantic judgments may differ even when the underlying evidence is unchanged.
 - Use relevance alongside coverage, treating relevance bounds as uncertainty in the assessment. Grounding is a qualified response-quality metric.
 - Treat factual accuracy, citation accuracy and appropriate abstention as exploratory when usable.
 - Evaluate trade-offs in latency, generation token usage and embedding usage where available. Report dollar costs only if supported by documented pricing.

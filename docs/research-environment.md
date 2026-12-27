@@ -215,6 +215,8 @@ cat "$RUN/evaluation/report.md"
 
 Expect one assessment and one score record, a finished evaluation manifest, and a report. Some assessment errors may be reported even when the evaluation run finished and produced useful results. The script can return a nonzero exit status in that situation. Do not interpret that status alone as a failed pipeline, do not substitute zero for unavailable measurements, and do not automatically repeat the test. Note any partial or failed assessments and seek instructor guidance if setup is not working.
 
+Confirm that the evaluation report includes coverage, selected_coverage, and completeness. These metrics assess retrieved evidence coverage, selected evidence coverage, and response completeness, respectively. An unavailable measurement does not necessarily indicate a failure of the research environment.
+
 ## 6. Document team readiness
 
 Prepare the team Research Environment Verification Report specified in Canvas. Recommended repository location: `experiments/environment-verification.md`. Include:
